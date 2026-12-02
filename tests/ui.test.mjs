@@ -9,7 +9,8 @@ let developmentApplication;
 const stubs = {
   physics: `import {VehicleWeapon} from ${JSON.stringify(path.resolve('src/game/weapons.ts'))};
   import {VehicleDamage} from ${JSON.stringify(path.resolve('src/game/damage.ts'))};
-  export const FIXED_STEP=1/120; export class GamePhysics {
+  export async function initializePhysics(){return GamePhysics}
+  export class GamePhysics {
     weapon=new VehicleWeapon();
     damage=new VehicleDamage();
     constructor(x,loadout){globalThis.physicsVehicle=loadout?.vehicle??'roadster';this.weapon=new VehicleWeapon('machine-gun',loadout?.upgrades);this.damage=new VehicleDamage(loadout?.carUpgrades?.armor??0);if(loadout)this.weapon.equip(loadout.id,loadout.xp);Object.assign(globalThis.snapshot,{distance:0,health:this.damage.health,hullHealth:100,maxHealth:this.damage.maxHealth,armorMask:this.damage.armorMask,carUpgrades:loadout?.carUpgrades??{},impactSerial:0,invincibilityRemaining:0,crashed:false,wrecked:false,loopCompletions:0,obstaclesDestroyed:0,policeDestroyed:0,flipsCompleted:0,flipCoins:0,runXp:0,boxCoins:0,boxXp:0,boxRewardSerial:0,boxRewardEvents:[],shieldRemaining:0,unlimitedBoostRemaining:0,missionStats:undefined,weapon:this.weapon.snapshot()});globalThis.dead=false}
@@ -31,10 +32,9 @@ const stubs = {
       else s.invincibilityRemaining=Math.max(0,s.invincibilityRemaining-1/120);
     }
   }`,
-  visuals: `export class GameVisuals {setVehicle(id){globalThis.vehicle=id} setPaint(id){globalThis.paint=id} render(s,p,dt,running,frozen,wallDelta){globalThis.lastRender={dt,running,frozen,wallDelta,health:s.health}}}`,
+  visuals: `export class GameVisuals {setVehicle(id){globalThis.vehicle=id} setPaint(id){globalThis.paint=id} setMap(){} resetCameraForRun(){} render(s,p,dt,running,frozen,wallDelta){globalThis.lastRender={dt,running,frozen,wallDelta,health:s.health}}}`,
   audio: `export class GameAudio {muted=false;unlock(){return Promise.resolve()} toggleMuted(){return this.muted=!this.muted} setBackgrounded(value){globalThis.audioBackgrounded=value}
-    play(event){globalThis.sounds.push(event)} update(s,r){globalThis.audioRunning=r} suspend(){} reset(){} }`,
-  rapier: 'export default {init:()=>Promise.resolve()}',
+    setMenuMusic(){} play(event){globalThis.sounds.push(event)} update(s,r){globalThis.audioRunning=r} suspend(){} reset(){} }`,
   css: '',
 };
 before(async () => {
@@ -42,7 +42,6 @@ before(async () => {
     define: { 'import.meta.env.DEV': String(development) },
     format: 'iife', platform: 'browser', plugins: [{ name: 'headless-ui', setup(builder) {
       builder.onResolve({ filter: /game\/(physics|visuals|audio)$/ }, ({ path: name }) => ({ path: name.split('/').at(-1), namespace: 'stub' }));
-      builder.onResolve({ filter: /^@dimforge\/rapier2d-compat$/ }, () => ({ path: 'rapier', namespace: 'stub' }));
       builder.onResolve({ filter: /\.css$/ }, () => ({ path: 'css', namespace: 'stub' }));
       builder.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path: name }) => ({ contents: stubs[name], loader: 'js', resolveDir: path.resolve() }));
     } }] })));
@@ -58,6 +57,8 @@ async function page(language = 'en-US', saved = {}, development = false, reduced
   const ids = new Map();
   const storage = new Map(Object.entries(saved));
   const windowEvents = new Map();
+  const intervals = new Map();
+  let intervalId = 0;
   class Element {
     constructor(tag, attrs = {}) {
       this.tag = tag; this.attrs = attrs; this.dataset = {}; this.style = { setProperty(key,value){this[key]=value} }; this.events = new Map();
@@ -93,7 +94,7 @@ async function page(language = 'en-US', saved = {}, development = false, reduced
       this.animations.push(animation); return animation;
     }
     focus() { document.activeElement = this; }
-    blur() { document.activeElement = null; } remove() {} appendChild() {} setPointerCapture() {}
+    blur() { document.activeElement = null; } remove() {} appendChild() {} replaceChildren() {} setPointerCapture() {}
     querySelector(selector) { return document.querySelector(selector); }
     querySelectorAll(selector) {
       if(this.attrs.id==='car-pane'&&selector==='button:not(:disabled)') return [...['roadster','samandster','tibaster','peugester'].map(id=>ids.get(`vehicle-${id}`)),...['white','blue','pink','red','black','purple','yellow','lime','silver','orange','teal','gold','burgundy'].map(id=>ids.get(`paint-${id}`)),...['armor','boost-reserve','boost-power'].map(id=>ids.get(`upgrade-car-${id}`))].filter(button=>button&&!button.disabled);
@@ -128,7 +129,12 @@ async function page(language = 'en-US', saved = {}, development = false, reduced
     querySelectorAll: selector => nodes.filter(node => matches(node, selector)), addEventListener() {},
   };
   const context = {
-    document, HTMLElement: Element, window: { innerWidth: 844, innerHeight: 390, matchMedia: () => ({ matches: reducedMotion }), addEventListener(event, handler) {
+    document, HTMLElement: Element, URL,
+    WebSocket: class { static OPEN = 1; addEventListener() {} },
+    window: { innerWidth: 844, innerHeight: 390, matchMedia: query => ({ matches: query === '(prefers-reduced-motion: reduce)' && reducedMotion, addEventListener() {} }),
+      setInterval(callback) { intervals.set(++intervalId, callback); return intervalId; },
+      clearInterval(id) { intervals.delete(id); },
+      addEventListener(event, handler) {
       if (!windowEvents.has(event)) windowEvents.set(event, []); windowEvents.get(event).push(handler);
     } }, navigator: { language },
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
@@ -157,7 +163,11 @@ async function page(language = 'en-US', saved = {}, development = false, reduced
       context.window.innerWidth = width; context.window.innerHeight = height;
       for (const handler of windowEvents.get('resize') ?? []) handler({});
     },
-    advance(now) { context.now = now; context.frame(now); },
+    advance(now) {
+      context.now = now;
+      for (const tick of intervals.values()) tick();
+      context.frame(now);
+    },
   };
 }
 

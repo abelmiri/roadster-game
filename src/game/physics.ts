@@ -16,13 +16,19 @@ import { RandomBoxRewards, type RandomBoxSpec, type BoxRewardEvent } from './ran
 import { RunMissionTracker, type MissionStats } from './missionStats';
 import { carModel, type CarModelId } from './carModels';
 import { RAGDOLL_PARTS, Ragdoll, type RagdollImpact, type RagdollPartName, type RagdollGroundEvent, type RagdollSnapshot } from './ragdoll';
+import { FIXED_STEP } from './timing';
 
-export const FIXED_STEP = 1 / 120;
+export { FIXED_STEP } from './timing';
 export const START_SPEED = 60 / 3.6;
 export const SPEED_GAIN_PER_500M = 10 / 3.6;
 export const MAX_CRUISE_SPEED = 320 / 3.6;
 export const JUMP_THRUST_DURATION = 0.19;
 export const RAMP_BOOST_SPEED = 7;
+
+export async function initializePhysics(): Promise<typeof GamePhysics> {
+  await RAPIER.init();
+  return GamePhysics;
+}
 
 export interface HealthHitEvent {
   serial: number; id: string; kind: 'box' | 'drone' | 'hazard'; x: number; y: number; health: number; maxHealth: number; age: number;
@@ -254,6 +260,7 @@ export class GamePhysics {
     const startAngle = support?.angle ?? 0;
     this.car = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
+        .setGravityScale(0)
         .setTranslation(startX, startY)
         .setRotation(startAngle)
         .setLinearDamping(0)
@@ -273,6 +280,7 @@ export class GamePhysics {
     for (const offset of [-CAR_WHEEL_OFFSET, CAR_WHEEL_OFFSET]) {
       const wheel = this.world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
+          .setGravityScale(0)
           .setTranslation(startX + offset, startY + CAR_AXLE_Y)
           .setLinearDamping(0)
           .setAngularDamping(0)
@@ -291,7 +299,6 @@ export class GamePhysics {
 
     this.car.setLinvel({ x: START_SPEED, y: START_SPEED * Math.tan(startAngle) }, true);
     this.isGrounded = support !== null;
-    this.setGravity(0);
     this.roadContact.sync(this.contactBody());
     this.syncWheels();
     this.ensureChunks(startX);
@@ -348,10 +355,6 @@ export class GamePhysics {
     const p = this.car.translation();
     const v = this.car.linvel();
     return { ...p, angle: this.car.rotation(), vx: v.x, vy: v.y, omega: this.car.angvel() };
-  }
-
-  private setGravity(scale: number): void {
-    for (const body of [this.car, ...this.wheels]) body.setGravityScale(scale, true);
   }
 
   private syncWheels(): void {
@@ -631,8 +634,9 @@ export class GamePhysics {
   /** The magnetic branch is an exact circular contact constraint. The ordinary
    * road remains underneath it. Releasing suction returns to airborne dynamics. */
   private stepLoop(controls: Controls): boolean {
+    if (!this.activeLoop && !(controls.suction && this.isGrounded)) return false;
     const p = this.car.translation();
-    if (!this.activeLoop && controls.suction && this.isGrounded) {
+    if (!this.activeLoop) {
       const spec = loopsBetween(p.x - 0.28, p.x + 0.28).find((loop) => !this.attemptedLoops.has(loop.id));
       if (spec) {
         this.attemptedLoops.add(spec.id);
@@ -655,7 +659,6 @@ export class GamePhysics {
       this.jumpHoldTime = 1;
       this.car.setRotation(Math.atan2(Math.sin(this.car.rotation()), Math.cos(this.car.rotation())), true);
       this.roadContact.release(this.contactBody(), this.wheelAngle);
-      this.setGravity(0);
       return false;
     }
     const geometry = loopGeometry(active.spec);
@@ -683,7 +686,6 @@ export class GamePhysics {
     this.car.setAngvel(active.speed / radius, true);
     this.isGrounded = true;
     this.fansOn = true;
-    this.setGravity(0);
     this.wheelAngle -= active.speed * FIXED_STEP / CAR_WHEEL_RADIUS;
     this.syncWheels();
     this.suspension.update({ grounded: true,
@@ -985,7 +987,6 @@ export class GamePhysics {
   }
 
   private stepDriving(controls: Controls): void {
-    if (this.crashed) return;
     this.jumpJetActive = false;
     this.frontJetActive = this.rearJetActive = false;
     this.damage.step(FIXED_STEP);
@@ -1017,13 +1018,15 @@ export class GamePhysics {
       return;
     }
 
-    const support = this.roadSupport(before.x);
-    if (support && before.y < support.y + 0.3 && Math.abs(before.angle) > 1.65) {
-      this.runMissions.stats.roofHits = 1;
-      this.crashed = true;
-      this.beginWreck();
-      this.readPoses(this.current);
-      return;
+    if (Math.abs(before.angle) > 1.65) {
+      const support = this.roadSupport(before.x);
+      if (support && before.y < support.y + 0.3) {
+        this.runMissions.stats.roofHits = 1;
+        this.crashed = true;
+        this.beginWreck();
+        this.readPoses(this.current);
+        return;
+      }
     }
     if (!this.roadContact.hasContact(before)) this.isGrounded = false;
     if (this.isGrounded && this.jumpLock === 0) this.jumpCount = 0;
@@ -1079,7 +1082,6 @@ export class GamePhysics {
     this.car.setRotation(body.angle, true);
     this.car.setLinvel({ x: 0, y: 0 }, true);
     this.car.setAngvel(0, true);
-    this.setGravity(0);
     this.syncWheels();
     this.updateHazards();
     this.world.step(this.events);
@@ -1098,8 +1100,9 @@ export class GamePhysics {
     this.collectRagdollGroundImpacts();
     this.car.setLinvel({ x: body.vx, y: body.vy }, true);
     this.car.setAngvel(body.omega, true);
-    if (body.y < roadHeight(body.x) - 5.5 || body.y < -8) this.crashed = true;
-    if (this.generator.hasRoad(body.x) && body.y - roadHeight(body.x) < CAR_BODY_CLEARANCE && Math.abs(body.angle) > 1.65) {
+    const groundHeight = roadHeight(body.x);
+    if (body.y < groundHeight - 5.5 || body.y < -8) this.crashed = true;
+    if (Math.abs(body.angle) > 1.65 && body.y - groundHeight < CAR_BODY_CLEARANCE && this.generator.hasRoad(body.x)) {
       this.runMissions.stats.roofHits = 1;
       this.crashed = true;
     }
@@ -1148,7 +1151,7 @@ export class GamePhysics {
     const omega = this.car.angvel();
     const carPosition = this.car.translation();
     this.crashPosition = { x: carPosition.x, y: carPosition.y };
-    this.setGravity(1);
+    this.car.setGravityScale(1, true);
     this.car.setLinearDamping(0.16);
     this.car.setAngularDamping(0.45);
     // Keep the broad chassis hull from interpenetrating the tire sensors at
@@ -1161,6 +1164,7 @@ export class GamePhysics {
       collider.setRestitution(0.16);
     }
     this.wheels.forEach((wheel, index) => {
+      wheel.setGravityScale(1, true);
       const p = wheel.translation();
       wheel.setLinvel({ x: velocity.x - omega * (p.y - carPosition.y) + (index ? 2.4 : -1.8),
         y: velocity.y + omega * (p.x - carPosition.x) + 1.8 + index * 0.7 }, true);

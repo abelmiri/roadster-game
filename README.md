@@ -124,6 +124,7 @@ Every paid weapon purchase, weapon upgrade, vehicle purchase, shared vehicle upg
 
 ## Project structure
 
+- `src/main.ts` wires game startup, input, and menus together. `src/ui/gameShell.ts` defines the game HUD and dialog markup.
 - `src/game/track.ts` generates deterministic road chunks, gaps, hazards, and district progress. Rendering and physics share its road profile.
 - `src/game/pursuit.ts` controls the police warning, chase distance, and boost escape timing.
 - `src/game/policeWreck.ts` simulates the destroyed patrol's independent body and wheels.
@@ -158,7 +159,9 @@ Every paid weapon purchase, weapon upgrade, vehicle purchase, shared vehicle upg
 - `src/game/hudFeedback.ts` animates changes to HUD values, smooths speed digits, and bounds animation work per indicator; `src/hud.css` contains the 1.25× indicator sizing and responsive meter styling.
 - `src/i18n.ts` contains both languages and localized number formatting.
 
-The game runs at a fixed 120 Hz physics step and interpolates the visible car between steps. A wider orthographic view shows more of the road, while the city is blurred separately from gameplay objects. Rendering uses a three-million-pixel budget with a 1.5× pixel-ratio cap, reducing to 1.8 million pixels after sustained slow frames. Camera projection updates are skipped when unchanged. The HUD only writes changed values; the fixed-step loop checks lightweight impact state instead of building extra render snapshots. Contact samples reuse storage and sample height/slope together, and unloaded suspension stops skip redundant solver passes. Hit stops and speed recovery use wall-clock time independently of the capped simulation timestep. The recovery curve is integrated analytically for consistent timing at different refresh rates; manual pause preserves freeze, recovery, and protection time. The impact pose is held until the first resumed physics step to avoid a backward interpolation jump.
+The interface loads first, followed by parallel loading of the renderer and physics engine. Signed-in cloud restore runs alongside those loads. Audio initializes on first interaction, and the galaxy texture is generated the first time the Moon map opens.
+
+The game runs at a fixed 120 Hz physics step and interpolates the visible car between steps. The backdrop renders separately at half resolution for the city blur. The initial pixel budget is 2.4 million on desktop and 1.2 million on touch devices, with lower budgets after sustained slow frames. Camera projection updates are skipped when unchanged. The HUD only writes changed values; the fixed-step loop checks lightweight impact state instead of building extra render snapshots. Contact samples reuse storage and sample height/slope together, and unloaded suspension stops skip redundant solver passes. Hit stops and speed recovery use wall-clock time independently of the capped simulation timestep. The recovery curve is integrated analytically for consistent timing at different refresh rates; manual pause preserves freeze, recovery, and protection time. The impact pose is held until the first resumed physics step to avoid a backward interpolation jump.
 
 Ordinary camera framing places its center 32.4% of the viewport width ahead of the car, increasing the previous look-ahead offset by 20% to show more upcoming road. Loop framing and the final crash focus keep their dedicated targets. The extended ground prevents its lower boundary appearing in the wider view while retaining real gaps. Subtle stone grain, fractures, and strata are generated in the material without texture uploads. Drifting haze softens the city colors and contrast in the existing background pass; gameplay objects are drawn afterward and stay clear.
 

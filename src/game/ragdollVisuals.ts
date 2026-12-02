@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { RAGDOLL_PARTS, type RagdollPartName, type RagdollSnapshot } from './ragdoll';
+import type { RagdollSnapshot } from './ragdoll';
+import { RAGDOLL_PARTS, type RagdollPartName } from './ragdollParts';
 import { RAGDOLL_OUTFIT_COUNT } from './track';
 
 interface RagdollView {

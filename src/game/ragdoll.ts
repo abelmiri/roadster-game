@@ -1,13 +1,10 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import type { Collider, RigidBody, World } from '@dimforge/rapier2d-compat';
 import type { BodyPose } from './physics';
+import { RAGDOLL_PARTS, type RagdollPartName } from './ragdollParts';
 import type { RagdollSpec } from './track';
 
-export const RAGDOLL_PARTS = [
-  'torso', 'head', 'leftUpperArm', 'leftForearm', 'rightUpperArm', 'rightForearm',
-  'leftThigh', 'leftShin', 'rightThigh', 'rightShin',
-] as const;
-export type RagdollPartName = typeof RAGDOLL_PARTS[number];
+export { RAGDOLL_PARTS, type RagdollPartName } from './ragdollParts';
 export interface RagdollSnapshot {
   id: number;
   outfit: number;

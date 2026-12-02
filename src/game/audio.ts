@@ -116,6 +116,7 @@ export class GameAudio {
     if (this.disposed) return;
     this.menuMusicActive = active && this.musicEnabled;
     if (!this.menuMusicActive) {
+      if (!this.menuMusicAudio) return;
       if (this.context && this.menuMusicGain) this.target(this.menuMusicGain.gain, 0, 0.42);
       if (this.menuMusicPauseTimer !== null) clearTimeout(this.menuMusicPauseTimer);
       this.menuMusicPauseTimer = setTimeout(() => {
@@ -125,9 +126,8 @@ export class GameAudio {
       return;
     }
     this.cancelSuspend();
-    if (!this.context) this.createGraph();
-    this.playMenuTrack();
     if (!this.context) return;
+    this.playMenuTrack();
     if (this.context.state === 'suspended') {
       void this.context.resume().then(() => this.startMenuMusic()).catch(() => {});
     } else this.startMenuMusic();
@@ -141,8 +141,16 @@ export class GameAudio {
   }
 
   private playMenuTrack(): void {
-    if (!this.menuMusicActive || !this.musicEnabled || !this.menuMusicAudio || !this.menuMusicAudio.paused) return;
-    void this.menuMusicAudio.play().catch(() => {});
+    if (!this.menuMusicActive || !this.musicEnabled || !this.context || !this.menuMusicGain) return;
+    if (!this.menuMusicAudio) {
+      const track = new Audio();
+      track.preload = 'none';
+      track.loop = true;
+      track.src = MENU_MUSIC_URL;
+      this.context.createMediaElementSource(track).connect(this.menuMusicGain);
+      this.menuMusicAudio = track;
+    }
+    if (this.menuMusicAudio.paused) void this.menuMusicAudio.play().catch(() => {});
   }
 
   private createGraph(): void {
@@ -173,12 +181,6 @@ export class GameAudio {
     menuMusicGain.gain.value = 0;
     menuMusicGain.connect(output);
     this.menuMusicGain = menuMusicGain;
-    const menuMusicAudio = new Audio(MENU_MUSIC_URL);
-    menuMusicAudio.loop = true;
-    menuMusicAudio.preload = 'auto';
-    const menuMusicSource = context.createMediaElementSource(menuMusicAudio);
-    menuMusicSource.connect(menuMusicGain);
-    this.menuMusicAudio = menuMusicAudio;
 
     const noise = context.createBuffer(1, Math.ceil(context.sampleRate * 3), context.sampleRate);
     const samples = noise.getChannelData(0);

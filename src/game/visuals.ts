@@ -56,6 +56,14 @@ export type GameMap = 'earth' | 'moon';
 interface ChunkView { group: THREE.Group; hazards: Map<string, THREE.Group> }
 interface CityMotion { mesh: THREE.Group; baseX: number; altitude: number; speed: number; phase: number }
 
+function wrapCityMotion(x: number, cameraX: number, margin: number): number {
+  const offset = x - cameraX;
+  const span = 150;
+  if (offset < -margin) return x + Math.ceil((-margin - offset) / span) * span;
+  if (offset > margin) return x - Math.ceil((offset - margin) / span) * span;
+  return x;
+}
+
 function box(w: number, h: number, d: number, material: THREE.Material): THREE.Mesh {
   return new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
 }
@@ -99,8 +107,7 @@ export class GameVisuals {
   readonly scene = new THREE.Scene();
   readonly renderer: THREE.WebGLRenderer;
   readonly camera: THREE.OrthographicCamera;
-  private readonly worldGroup = new THREE.Group();
-  private readonly backdrop = new THREE.Group();
+  private readonly backdrop = new THREE.Scene();
   private readonly chunks = new Map<number, ChunkView>();
   private readonly hazardHalos = new HazardHalos();
   private readonly traffic: CityMotion[] = [];
@@ -184,6 +191,9 @@ export class GameVisuals {
   private measuredFrames = 0;
   private measuredTime = 0;
   private fastWindows = 0;
+  private resizePending = true;
+  private renderWidth = 0;
+  private renderHeight = 0;
   private readonly mobileGpu = window.matchMedia('(pointer: coarse)').matches;
 
   constructor(private readonly host: HTMLElement) {
@@ -195,30 +205,29 @@ export class GameVisuals {
     this.camera = new THREE.OrthographicCamera(-16, 16, VIEW_HALF_HEIGHT, -VIEW_HALF_HEIGHT, 0.1, 120);
     this.camera.position.set(this.cameraX, this.cameraY, 36);
     this.camera.lookAt(this.cameraX, this.cameraY, 0);
-    this.scene.add(this.backdrop, this.worldGroup);
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0x536177, 2.3));
+    const ambient = new THREE.HemisphereLight(0xffffff, 0x536177, 2.3);
     const light = new THREE.DirectionalLight(0xffffff, 2.2);
     light.position.set(-8, 14, 22);
-    this.scene.add(light);
+    this.scene.add(ambient, light);
+    this.backdrop.add(ambient.clone(), light.clone());
 
     this.createSky();
     this.backdrop.add(this.city.group);
     this.createCityMotion();
     this.carBody.position.z = 0;
     this.carGroup.add(this.carBody, this.weapon.group, this.armor.attached, this.shield.group);
-    this.worldGroup.add(this.armor.debris);
+    this.scene.add(this.armor.debris);
     this.wheelGroups = [createRoadsterWheel(), createRoadsterWheel()];
-    this.worldGroup.add(this.carGroup, ...this.wheelGroups, this.smoke.mesh, this.debris.mesh, this.sparks.mesh,
+    this.scene.add(this.carGroup, ...this.wheelGroups, this.smoke.mesh, this.debris.mesh, this.sparks.mesh,
       this.police.group, this.policeWreck.group, this.policeSmoke.mesh, this.combat.group, this.depot.group,
       this.randomBoxes.group, this.ragdolls.group, this.ragdollGroundEffects.dust, this.ragdollGroundEffects.drops);
-    this.worldGroup.add(this.healthHitPopups.group);
-    this.worldGroup.add(this.hazardHalos.group);
+    this.scene.add(this.healthHitPopups.group);
+    this.scene.add(this.hazardHalos.group);
     this.fanGlow = box(1.8, 0.07, 0.55, new THREE.MeshBasicMaterial({ color: '#58f4dd', transparent: true, opacity: 0.8 }));
     this.fanGlow.position.set(0, -0.48, 0.08);
     this.fanGlow.visible = false;
     this.carGroup.add(this.fanGlow);
-    this.resize();
-    window.addEventListener('resize', this.resize);
+    window.addEventListener('resize', this.requestResize);
   }
 
   private createSky(): void {
@@ -279,63 +288,6 @@ export class GameVisuals {
     this.stars = new THREE.Points(geometry, this.starMat);
     this.backdrop.add(this.stars);
 
-    const galaxyCanvas = document.createElement('canvas');
-    galaxyCanvas.width = 2048;
-    galaxyCanvas.height = 1024;
-    const ctx = galaxyCanvas.getContext('2d');
-    if (ctx) {
-      const width = galaxyCanvas.width;
-      const height = galaxyCanvas.height;
-      const bandY = (x: number): number => {
-        const t = x / width;
-        return height * (0.72 - 0.43 * t + 0.055 * Math.sin(t * Math.PI * 2));
-      };
-      // A broad diagonal cloud bank with varied color and a dark central dust lane.
-      for (let i = 0; i < 380; i++) {
-        const x = hash(i + 2100) * width;
-        const y = bandY(x) + (hash(i + 2300) - 0.5) * 370;
-        const radius = 70 + hash(i + 2500) * 190;
-        const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
-        const tint = i % 5 < 2 ? '79,154,193' : i % 5 === 2 ? '129,104,169' : '67,91,164';
-        glow.addColorStop(0, `rgba(${tint},${(0.025 + hash(i + 2700) * 0.055).toFixed(3)})`);
-        glow.addColorStop(1, `rgba(${tint},0)`);
-        ctx.fillStyle = glow;
-        ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-      }
-      for (let i = 0; i < 90; i++) {
-        const x = hash(i + 6100) * width;
-        const y = bandY(x) + (hash(i + 6200) - 0.5) * 105;
-        const radius = 30 + hash(i + 6300) * 100;
-        const lane = ctx.createRadialGradient(x, y, 0, x, y, radius);
-        lane.addColorStop(0, 'rgba(2,5,16,0.12)');
-        lane.addColorStop(1, 'rgba(2,5,16,0)');
-        ctx.fillStyle = lane;
-        ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-      }
-      for (let i = 0; i < 2100; i++) {
-        const x = hash(i + 2900) * width;
-        const inBand = hash(i + 3100) < 0.72;
-        const y = inBand ? bandY(x) + (hash(i + 3900) - 0.5) * 350 : hash(i + 3900) * height;
-        const radius = hash(i + 4900) > 0.97 ? 2.2 : 0.7 + hash(i + 5100) * 0.8;
-        ctx.fillStyle = `rgba(220,232,255,${(0.17 + hash(i + 5900) * 0.6).toFixed(3)})`;
-        ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
-      }
-      for (let i = 0; i < 22; i++) {
-        const x = hash(i + 7100) * width;
-        const y = hash(i + 7200) * height;
-        const halo = ctx.createRadialGradient(x, y, 0, x, y, 20);
-        halo.addColorStop(0, 'rgba(215,236,255,0.55)');
-        halo.addColorStop(0.15, 'rgba(173,209,255,0.22)');
-        halo.addColorStop(1, 'rgba(173,209,255,0)');
-        ctx.fillStyle = halo;
-        ctx.fillRect(x - 20, y - 20, 40, 40);
-        ctx.fillStyle = 'rgba(240,248,255,0.85)';
-        ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill();
-      }
-    }
-    const galaxyTexture = new THREE.CanvasTexture(galaxyCanvas);
-    galaxyTexture.colorSpace = THREE.SRGBColorSpace;
-    this.galaxyMat.map = galaxyTexture;
     this.galaxy = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.galaxyMat);
     this.galaxy.position.z = -32;
     this.galaxy.visible = false;
@@ -393,6 +345,66 @@ export class GameVisuals {
     this.earthMat.customProgramCacheKey = () => 'roadster-earth-globe-v2';
     this.backdrop.add(this.earth);
     this.earth.visible = false;
+  }
+
+  private createGalaxyTexture(): THREE.CanvasTexture {
+    const galaxyCanvas = document.createElement('canvas');
+    galaxyCanvas.width = 2048;
+    galaxyCanvas.height = 1024;
+    const ctx = galaxyCanvas.getContext('2d');
+    if (ctx) {
+      const width = galaxyCanvas.width;
+      const height = galaxyCanvas.height;
+      const bandY = (x: number): number => {
+        const t = x / width;
+        return height * (0.72 - 0.43 * t + 0.055 * Math.sin(t * Math.PI * 2));
+      };
+      // A broad diagonal cloud bank with varied color and a dark central dust lane.
+      for (let i = 0; i < 380; i++) {
+        const x = hash(i + 2100) * width;
+        const y = bandY(x) + (hash(i + 2300) - 0.5) * 370;
+        const radius = 70 + hash(i + 2500) * 190;
+        const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
+        const tint = i % 5 < 2 ? '79,154,193' : i % 5 === 2 ? '129,104,169' : '67,91,164';
+        glow.addColorStop(0, `rgba(${tint},${(0.025 + hash(i + 2700) * 0.055).toFixed(3)})`);
+        glow.addColorStop(1, `rgba(${tint},0)`);
+        ctx.fillStyle = glow;
+        ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      }
+      for (let i = 0; i < 90; i++) {
+        const x = hash(i + 6100) * width;
+        const y = bandY(x) + (hash(i + 6200) - 0.5) * 105;
+        const radius = 30 + hash(i + 6300) * 100;
+        const lane = ctx.createRadialGradient(x, y, 0, x, y, radius);
+        lane.addColorStop(0, 'rgba(2,5,16,0.12)');
+        lane.addColorStop(1, 'rgba(2,5,16,0)');
+        ctx.fillStyle = lane;
+        ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      }
+      for (let i = 0; i < 2100; i++) {
+        const x = hash(i + 2900) * width;
+        const inBand = hash(i + 3100) < 0.72;
+        const y = inBand ? bandY(x) + (hash(i + 3900) - 0.5) * 350 : hash(i + 3900) * height;
+        const radius = hash(i + 4900) > 0.97 ? 2.2 : 0.7 + hash(i + 5100) * 0.8;
+        ctx.fillStyle = `rgba(220,232,255,${(0.17 + hash(i + 5900) * 0.6).toFixed(3)})`;
+        ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
+      }
+      for (let i = 0; i < 22; i++) {
+        const x = hash(i + 7100) * width;
+        const y = hash(i + 7200) * height;
+        const halo = ctx.createRadialGradient(x, y, 0, x, y, 20);
+        halo.addColorStop(0, 'rgba(215,236,255,0.55)');
+        halo.addColorStop(0.15, 'rgba(173,209,255,0.22)');
+        halo.addColorStop(1, 'rgba(173,209,255,0)');
+        ctx.fillStyle = halo;
+        ctx.fillRect(x - 20, y - 20, 40, 40);
+        ctx.fillStyle = 'rgba(240,248,255,0.85)';
+        ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    const galaxyTexture = new THREE.CanvasTexture(galaxyCanvas);
+    galaxyTexture.colorSpace = THREE.SRGBColorSpace;
+    return galaxyTexture;
   }
 
   private createCityMotion(): void {
@@ -586,7 +598,7 @@ export class GameVisuals {
       group.add(hazard);
       hazards.set(specHazard.id, hazard);
     }
-    this.worldGroup.add(group);
+    this.scene.add(group);
     this.chunks.set(spec.index, { group, hazards });
   }
 
@@ -639,7 +651,7 @@ export class GameVisuals {
     markers.computeBoundingSphere();
     group.add(markers);
     group.position.set(center.x, center.y, 0);
-    this.worldGroup.add(group);
+    this.scene.add(group);
     return group;
   }
 
@@ -669,8 +681,9 @@ export class GameVisuals {
       this.stripeGlowMat.color.copy(moon.stripe);
       this.windowMat.color.copy(moon.light);
       this.starMat.opacity = 0.95;
-      this.moonMat.opacity = 0;
-      this.sunMat.opacity = 0;
+      this.stars.visible = true;
+      this.moon.visible = false;
+      this.sun.visible = false;
       return;
     }
     if (distance === this.themeDistance) return;
@@ -697,31 +710,31 @@ export class GameVisuals {
     this.starMat.opacity = night * 0.9;
     this.moonMat.opacity = night * 0.95;
     this.sunMat.opacity = 1 - night;
+    this.stars.visible = night > 0;
+    this.moon.visible = night > 0;
+    this.sun.visible = night < 1;
   }
 
   private updateBackdrop(): void {
-    const span = 150;
-    this.stars.position.set(this.cameraX, this.cameraY, 0);
-    this.stars.scale.set(this.viewHeight * this.aspect, this.viewHeight, 1);
-    this.galaxy.position.set(this.cameraX, this.cameraY, -32);
-    this.galaxy.scale.set(this.viewHeight * this.aspect * 1.3, this.viewHeight * 1.3, 1);
+    if (this.stars.visible) {
+      this.stars.position.set(this.cameraX, this.cameraY, 0);
+      this.stars.scale.set(this.viewHeight * this.aspect, this.viewHeight, 1);
+    }
     if (this.currentMap === 'moon') {
+      this.galaxy.position.set(this.cameraX, this.cameraY, -32);
+      this.galaxy.scale.set(this.viewHeight * this.aspect * 1.3, this.viewHeight * 1.3, 1);
       this.earth.position.set(this.cameraX + 14, this.cameraY + 10, -31);
       return;
     }
     this.city.update(this.cameraX);
     for (const vehicle of this.traffic) {
-      let x = vehicle.baseX + this.cameraX * 0.42 + this.elapsed * vehicle.speed;
-      while (x < this.cameraX - 82) x += span;
-      while (x > this.cameraX + 82) x -= span;
-      vehicle.mesh.position.x = x;
+      const x = vehicle.baseX + this.cameraX * 0.42 + this.elapsed * vehicle.speed;
+      vehicle.mesh.position.x = wrapCityMotion(x, this.cameraX, 82);
       vehicle.mesh.position.y = vehicle.altitude + Math.sin(this.elapsed * 1.8 + vehicle.phase) * 0.10;
     }
     for (const drone of this.backgroundDrones) {
-      let x = drone.baseX + this.cameraX * 0.51 + this.elapsed * drone.speed;
-      while (x < this.cameraX - 80) x += span;
-      while (x > this.cameraX + 80) x -= span;
-      drone.mesh.position.x = x;
+      const x = drone.baseX + this.cameraX * 0.51 + this.elapsed * drone.speed;
+      drone.mesh.position.x = wrapCityMotion(x, this.cameraX, 80);
       drone.mesh.position.y = drone.altitude + Math.sin(this.elapsed * 1.3 + drone.phase) * 0.10;
       drone.mesh.rotation.z = Math.sin(this.elapsed * 0.8 + drone.phase) * 0.025;
     }
@@ -737,10 +750,9 @@ export class GameVisuals {
     for (const vehicle of this.traffic) vehicle.mesh.visible = !moon;
     for (const drone of this.backgroundDrones) drone.mesh.visible = !moon;
     for (const cloud of this.clouds) cloud.visible = !moon;
-    this.sun.visible = !moon;
-    this.moon.visible = !moon;
     this.earth.visible = moon;
     this.galaxy.visible = moon;
+    if (moon && !this.galaxyMat.map) this.galaxyMat.map = this.createGalaxyTexture();
     this.depot.group.visible = !moon;
     this.ragdolls.setMoon(moon);
     this.themeDistance = -1;
@@ -794,7 +806,7 @@ export class GameVisuals {
         // Offset the rendered lanes so overlapping cars remain distinguishable.
         rival = { body, wheels, z: 0.65 - lane * 0.22, laneHeight: lane * 0.24 };
         this.rivals.set(player.id, rival);
-        this.worldGroup.add(body, ...wheels);
+        this.scene.add(body, ...wheels);
       }
       moveRival(rival.body, player.drive.car, rival.z, rival.laneHeight, fraction);
       player.drive.wheels.forEach((pose, i) => moveRival(rival.wheels[i], pose, rival.z + .40, rival.laneHeight, fraction));
@@ -822,6 +834,9 @@ export class GameVisuals {
 
   render(snapshot: GameSnapshot, physics: GamePhysics, delta: number, running = true, impactFrozen = false, wallDelta = delta,
     slowMotion = 0): void {
+    this.updateRenderQuality(running, wallDelta);
+    // Resizing clears the WebGL canvas. Do it only when this frame will redraw it.
+    if (this.resizePending) this.resize();
     const sceneDelta = impactFrozen ? 0 : delta;
     this.elapsed += sceneDelta;
     if (running) this.policeTime += delta;
@@ -906,10 +921,12 @@ export class GameVisuals {
     this.depot.update(this.cameraX, this.viewHeight * this.aspect, this.elapsed);
     this.updateBackdrop();
     const slowing = this.slowMotion.update(slowMotion, wallDelta);
-    this.blur.render(this.renderer, this.scene, this.camera, this.backdrop, this.worldGroup, this.hazeColor, this.elapsed,
+    this.blur.render(this.renderer, this.backdrop, this.scene, this.camera, this.hazeColor, this.elapsed,
       slowing ? this.slowMotion.target : null);
     if (slowing) this.slowMotion.render(this.renderer, this.camera, snapshot.crashPosition ?? snapshot.car, this.elapsed);
+  }
 
+  private updateRenderQuality(running: boolean, wallDelta: number): void {
     if (running && wallDelta > 0 && wallDelta < 0.25) {
       this.measuredFrames++;
       this.measuredTime += wallDelta;
@@ -920,12 +937,12 @@ export class GameVisuals {
         if (fps < 45 && this.qualityLevel < 2) {
           this.qualityLevel++;
           this.fastWindows = 0;
-          this.resize();
+          this.requestResize();
         } else if (fps >= 48.5 && this.qualityLevel > 0) {
           if (++this.fastWindows >= 5) {
             this.qualityLevel--;
             this.fastWindows = 0;
-            this.resize();
+            this.requestResize();
           }
         } else this.fastWindows = 0;
       }
@@ -936,15 +953,21 @@ export class GameVisuals {
     }
   }
 
-  readonly resize = (): void => {
+  private readonly requestResize = (): void => { this.resizePending = true; };
+
+  private resize(): void {
+    this.resizePending = false;
     const width = this.host.clientWidth || window.innerWidth;
     const height = this.host.clientHeight || window.innerHeight;
-    this.aspect = width / height;
     const pixelBudget = (this.mobileGpu ? [1_200_000, 900_000, 700_000] :
       [2_400_000, 1_600_000, 1_100_000])[this.qualityLevel];
-    this.renderer.setPixelRatio(Math.max(0.5, Math.min(window.devicePixelRatio || 1,
-      this.mobileGpu ? 1.25 : 1.5, Math.sqrt(pixelBudget / (width * height)))));
-    this.renderer.setSize(width, height, false);
+    const pixelRatio = Math.max(0.5, Math.min(window.devicePixelRatio || 1,
+      this.mobileGpu ? 1.25 : 1.5, Math.sqrt(pixelBudget / (width * height))));
+    if (width === this.renderWidth && height === this.renderHeight && pixelRatio === this.renderer.getPixelRatio()) return;
+    this.renderWidth = width;
+    this.renderHeight = height;
+    this.aspect = width / height;
+    this.renderer.setDrawingBufferSize(width, height, pixelRatio);
     this.blur.resize(this.renderer);
     this.slowMotion.resize(this.renderer);
     const halfHeight = this.viewHeight;
@@ -954,10 +977,10 @@ export class GameVisuals {
     this.camera.top = halfHeight;
     this.camera.bottom = -halfHeight;
     this.camera.updateProjectionMatrix();
-  };
+  }
 
   dispose(): void {
-    window.removeEventListener('resize', this.resize);
+    window.removeEventListener('resize', this.requestResize);
     for (const view of this.chunks.values()) disposeGroup(view.group);
     this.bodyDamage.dispose();
     disposeCarBody(this.carBody);

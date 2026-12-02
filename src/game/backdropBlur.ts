@@ -55,28 +55,23 @@ export class BackdropBlur {
     this.material.uniforms.texel.value.set(1.85 / width, 1.85 / height);
   }
 
-  render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera,
-    city: THREE.Group, world: THREE.Group, haze: THREE.Color, time: number,
+  render(renderer: THREE.WebGLRenderer, backdrop: THREE.Scene, world: THREE.Scene, camera: THREE.Camera,
+    haze: THREE.Color, time: number,
     output: THREE.WebGLRenderTarget | null = null): void {
     this.material.uniforms.hazeTint.value.copy(haze);
     this.material.uniforms.hazeOrigin.value.set(camera.position.x*.018,camera.position.y*.018);
     this.material.uniforms.time.value=time;
-    world.visible = false;
     renderer.setRenderTarget(this.target);
-    renderer.render(scene, camera);
+    renderer.render(backdrop, camera);
     // The expensive blur and procedural haze run at the backdrop's native
     // half resolution. Only a simple textured quad is drawn at screen size.
     renderer.setRenderTarget(this.blurred);
     renderer.render(this.scene, this.camera);
     renderer.setRenderTarget(output);
     renderer.render(this.presentation, this.camera);
-    city.visible = false;
-    world.visible = true;
     renderer.autoClear = false;
-    renderer.clearDepth();
-    renderer.render(scene, camera);
+    renderer.render(world, camera);
     renderer.autoClear = true;
-    city.visible = true;
   }
 
   dispose(): void {

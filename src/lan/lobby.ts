@@ -18,7 +18,6 @@ export class LanLobby {
   private retryDelay = 1000;
   private online: OnlinePlayer[] = [];
   private incoming: { room: string; host: number; name: string } | null = null;
-  private dismissed = new Set<number>();
   private name = '';
   private status = '';
   private receivedAt = 0;
@@ -95,10 +94,7 @@ export class LanLobby {
   private receive(data: ServerMessage): void {
     if (data.type === 'hello') { this.id = data.id; return; }
     if (data.type === 'presence') {
-      const current = new Set(data.players.map(player => player.id));
-      for (const id of this.dismissed) if (!current.has(id)) this.dismissed.delete(id);
       this.online = data.players.filter(player => player.id !== this.id);
-      if (!this.room && !this.incoming && !this.isOpen && this.online.some(player => !this.dismissed.has(player.id))) this.onProposal();
       this.render();
       return;
     }
@@ -146,7 +142,6 @@ export class LanLobby {
     const invite = this.incoming;
     if (!invite) return;
     if (!this.send({ type: accept ? 'accept' : 'decline', room: invite.room })) return;
-    if (!accept) this.dismissed.add(invite.host);
     this.incoming = null;
     this.status = accept ? t('lanDirectConnecting') : '';
     this.render();
@@ -162,10 +157,10 @@ export class LanLobby {
   leave(restoreFocus = true): void {
     if (this.incoming) this.respond(false);
     if (this.room) this.send({ type: 'leave' });
-    else for (const player of this.online) this.dismissed.add(player.id);
     this.incoming = null;
     this.setRoom(null);
     this.dialog.hidden = true;
+    this.element('lan-presence').setAttribute('aria-expanded', 'false');
     this.status = '';
     if (restoreFocus) this.element('primary-button').focus();
   }
@@ -242,8 +237,7 @@ export class LanLobby {
     this.text('lan-intro', this.incoming ? t('lanIncoming', { name: this.incoming.name }) :
       room ? t(canInvite ? 'onlineInviteMore' : 'lanWaitHost') : t('onlineNearbyIntro'));
     this.text('lan-status', this.status);
-    this.text('lan-presence', this.socket?.readyState !== WebSocket.OPEN ? t('lanDiscoveryUnavailable') :
-      this.online.length ? t('onlineFound') : t('onlineSearching'));
+    this.renderPresence();
     this.renderOnline();
     if (!room) return;
     const ranked = this.rank(room.players);
@@ -265,6 +259,30 @@ export class LanLobby {
     this.text('lan-room-message', results ? (winner ? t('lanWinner', { name: winner.name }) : t('lanDraw'))
       : room.players.length < 2 ? t('lanNeedPlayers') : t(room.host === this.id ? 'lanRoomReady' : 'lanWaitHost'));
     this.renderPlayers('lan-roster', results ? ranked : room.players, results, room.host);
+  }
+
+  private renderPresence(): void {
+    const card = this.element<HTMLButtonElement>('lan-presence');
+    card.hidden = this.socket?.readyState !== WebSocket.OPEN || this.online.length === 0;
+    card.setAttribute('aria-expanded', String(this.isOpen));
+    card.setAttribute('aria-label', t('onlinePlayersLabel', { count: formatNumber(this.online.length) }));
+    this.text('online-players-count', formatNumber(this.online.length));
+    const preview = this.element('online-players-preview');
+    preview.replaceChildren();
+    for (const [index, player] of this.online.slice(0, 4).entries()) {
+      const avatar = document.createElement('span');
+      avatar.className = 'online-player-avatar';
+      avatar.style.setProperty('--avatar-hue', String((index * 47 + 195) % 360));
+      avatar.textContent = Array.from(player.name.trim())[0] || t('lanGuest')[0];
+      preview.append(avatar);
+    }
+    if (this.online.length > 4) {
+      const more = document.createElement('span');
+      more.className = 'online-player-avatar online-players-more';
+      more.dir = 'ltr';
+      more.textContent = `+${formatNumber(this.online.length - 4)}`;
+      preview.append(more);
+    }
   }
 
   private renderOnline(): void {
