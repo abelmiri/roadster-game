@@ -209,6 +209,14 @@ export class RandomBoxVisuals {
     const dt = running && Number.isFinite(delta) ? Math.max(0, delta) : 0;
     if (serial < this.lastSerial) this.reset();
     this.elapsed += dt;
+    if (lowGraphics) {
+      for (const [id, view] of this.crates) {
+        if (view.mode === 'idle') continue;
+        view.group.removeFromParent();
+        this.crates.delete(id);
+      }
+      this.lastSerial = serial;
+    }
     if (!boxes.length && !this.crates.size && serial === this.lastSerial) return;
     const alive = new Set(boxes.map(box => box.id));
     // Remove streamed-out idle crates first; reward animations finish locally

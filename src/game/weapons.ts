@@ -71,7 +71,7 @@ export interface CombatTarget {
 }
 type DamageHandler = (target: CombatTarget, damage: number,
   impact: { x: number; y: number; originX: number; originY: number; vx: number; vy: number;
-    direct: boolean; weapon: WeaponId }) => void;
+    direct: boolean; weapon: WeaponId }) => void | 'explosion-only';
 export interface WeaponPose { x: number; y: number; angle: number; vx: number; vy: number }
 export interface Projectile {
   id: number; weapon: WeaponId; upgradeLevel: number; x: number; y: number; previousX: number; previousY: number;
@@ -356,13 +356,17 @@ export class VehicleWeapon {
       const dealt = direct ? amount : Math.max(1, Math.round(amount * .6));
       const remaining = victim.health - dealt;
       victim.health = remaining <= 1e-9 ? 0 : remaining;
-      onDamage(victim, dealt, { x: direct ? x : victim.x, y: direct ? y : victim.y,
+      const effect = onDamage(victim, dealt, { x: direct ? x : victim.x, y: direct ? y : victim.y,
         originX: x, originY: y, vx, vy, direct, weapon: spec.id });
       this.hitSerial++;
-      // Loot crates open or launch away; only actual destruction triggers
-      // explosion visuals, sound and the game's explosion slow motion.
+      // The destruction tally drives explosion audio and slow motion.
+      // Opening loot crates leaves that tally alone.
       const exploded = victim.health === 0 && victim.kind !== 'box' && victim.kind !== 'ragdoll';
       if (exploded) this.destroySerial++;
+      if (effect === 'explosion-only') {
+        this.showExplosion(victim.x, victim.y, victim.kind === 'box' ? '#cb7dff' : spec.color);
+        continue;
+      }
       this.reportImpact(victim === target ? x : victim.x, victim === target ? y : victim.y,
         vx, vy, victim.kind, exploded, onImpact);
       this.effect(victim.x, victim.y, victim.kind === 'box' ? .22 : exploded ? Math.max(.9, spec.splash) : .35, exploded,
@@ -379,6 +383,10 @@ export class VehicleWeapon {
   private effect(x: number, y: number, size: number, destroyed: boolean, color: string): void {
     this.effects.push({ id: ++this.serial, x, y, age: 0, size, destroyed, color });
     if (this.effects.length > 40) this.effects.shift();
+  }
+
+  showExplosion(x: number, y: number, color: string): void {
+    this.effect(x, y, .9, true, color);
   }
 
   snapshot(alpha = 1): WeaponSnapshot {

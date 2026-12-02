@@ -215,6 +215,32 @@ test('real bullets open ground and airborne boxes once without explosions and re
   } finally { game.dispose(); }
 });
 
+test('Low Graphics replaces mystery box animations with one explosion and still awards the prize', () => {
+  for (const spec of firstBoxes()) {
+    const game = new GamePhysics(spec.x - 14);
+    const visual = new RandomBoxVisuals();
+    game.setLowGraphics(true);
+    game.furthestX = game.startX + BOX_UNLOCK_DISTANCE;
+    game.boxRewards.random = () => spec.airborne ? .99 : 0;
+    try {
+      visual.update([spec], 0, true, [], 0, true);
+      assert.ok(visual.group.getObjectByName(spec.id));
+      for (let tick = 0; tick < 120 && !game.crashed && game.boxRewards.serial === 0; tick++) {
+        game.step({ ...idle, suction: true, fire: true });
+      }
+      const state = game.snapshot(1);
+      assert.equal(state.boxRewardSerial, 1);
+      assert.equal(state.boxCoins, spec.airborne ? 0 : 20);
+      assert.equal(state.boxXp, spec.airborne ? 500 : 0);
+      assert.equal(state.weapon.effects.filter(effect => effect.destroyed && effect.color === '#cb7dff').length, 1);
+      visual.update([], 0, true, state.boxRewardEvents, state.boxRewardSerial, true);
+      assert.equal(visual.group.getObjectByName(spec.id), undefined);
+      visual.update([], 0, true, state.boxRewardEvents, state.boxRewardSerial, false);
+      assert.equal(visual.group.getObjectByName(spec.id), undefined);
+    } finally { game.dispose(); visual.dispose(); }
+  }
+});
+
 test('shot boxes restore one health unit or refill only the selected weapon', () => {
   const [spec] = firstBoxes();
   for (const kind of ['health', 'ammo']) {

@@ -10,7 +10,8 @@ interface RagdollView {
   flash: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
   partImpactSerial: number;
   outfit: number;
-  alienFeatures: THREE.Object3D[];
+  alienFeatures: THREE.Mesh[];
+  fadeMaterials?: Map<THREE.Material, THREE.Material>;
 }
 
 interface BloodParticle {
@@ -94,7 +95,7 @@ export class RagdollVisuals {
       group.add(mesh);
       parts[name] = mesh;
     }
-    const alienFeatures: THREE.Object3D[] = [];
+    const alienFeatures: THREE.Mesh[] = [];
     const leftHorn = new THREE.Mesh(this.hornGeometry, this.hornMaterial);
     leftHorn.position.set(-.08, .22, .03);
     const rightHorn = new THREE.Mesh(this.hornGeometry, this.hornMaterial);
@@ -111,7 +112,7 @@ export class RagdollVisuals {
     flash.position.z = 1.5;
     group.add(flash);
     this.group.add(group);
-    const view = { group, parts, flash, partImpactSerial: 0, outfit, alienFeatures };
+    const view: RagdollView = { group, parts, flash, partImpactSerial: 0, outfit, alienFeatures };
     this.views.set(id, view);
     return view;
   }
@@ -121,9 +122,42 @@ export class RagdollVisuals {
     if (isMoon === this.isMoon) return;
     this.isMoon = isMoon;
     for (const view of this.views.values()) {
-      for (const name of RAGDOLL_PARTS) view.parts[name].material = this.materialFor(name, view.outfit);
+      for (const name of RAGDOLL_PARTS) {
+        const material = this.materialFor(name, view.outfit);
+        view.parts[name].material = view.fadeMaterials ? this.fadeMaterial(view.fadeMaterials, material) : material;
+      }
       for (const feature of view.alienFeatures) feature.visible = isMoon;
     }
+  }
+
+  private fadeMaterial(materials: Map<THREE.Material, THREE.Material>, source: THREE.Material): THREE.Material {
+    let material = materials.get(source);
+    if (!material) {
+      material = source.clone();
+      material.transparent = true;
+      material.depthWrite = false;
+      materials.set(source, material);
+    }
+    return material;
+  }
+
+  private fade(view: RagdollView, opacity: number): void {
+    if (!view.fadeMaterials) {
+      const materials = view.fadeMaterials = new Map();
+      for (const name of RAGDOLL_PARTS) {
+        view.parts[name].material = this.fadeMaterial(materials, this.materialFor(name, view.outfit));
+      }
+      for (const feature of view.alienFeatures) {
+        feature.material = this.fadeMaterial(materials, feature.material as THREE.Material);
+      }
+    }
+    for (const material of view.fadeMaterials.values()) material.opacity = opacity;
+  }
+
+  private clearFade(view: RagdollView): void {
+    if (!view.fadeMaterials) return;
+    for (const material of view.fadeMaterials.values()) material.dispose();
+    view.fadeMaterials = undefined;
   }
 
   private takeParticle(x: number, y: number): BloodParticle {
@@ -208,6 +242,17 @@ export class RagdollVisuals {
     for (const state of states) {
       this.visibleIds.add(state.id);
       const view = this.views.get(state.id) ?? this.create(state.id, state.outfit);
+      view.group.visible = state.opacity !== 0;
+      if (!view.group.visible) continue;
+      if (state.opacity !== undefined && state.opacity < 1) this.fade(view, state.opacity);
+      if (state.opacity === undefined && view.fadeMaterials) {
+        this.clearFade(view);
+        view.partImpactSerial = 0;
+        for (const name of RAGDOLL_PARTS) view.parts[name].material = this.materialFor(name, view.outfit);
+        for (const [index, feature] of view.alienFeatures.entries()) {
+          feature.material = index < 2 ? this.hornMaterial : this.eyeMaterial;
+        }
+      }
       for (const name of RAGDOLL_PARTS) {
         const pose = state.parts[name];
         const mesh = view.parts[name];
@@ -222,7 +267,7 @@ export class RagdollVisuals {
         this.emitImpact(impact, view.outfit);
         newBlood = true;
       }
-      view.flash.visible = flashAge < .35;
+      view.flash.visible = state.opacity === undefined && flashAge < .35;
       if (view.flash.visible) {
         const torso = state.parts.torso;
         view.flash.position.set(torso.x, torso.y, 1.5);
@@ -233,6 +278,7 @@ export class RagdollVisuals {
     for (const [id, view] of this.views) {
       if (this.visibleIds.has(id)) continue;
       view.flash.material.dispose();
+      this.clearFade(view);
       view.group.removeFromParent();
       this.views.delete(id);
     }

@@ -192,7 +192,8 @@ export class GameVisuals {
   private elapsed = 0;
   private policeTime = 0;
   private lowGraphics = false;
-  private qualityLevel = 0;
+  private readonly normalRenderQuality = { level: 0, dropFps: 45, recoverFps: 48.5 };
+  private readonly lowRenderQuality = { level: 0, dropFps: 52, recoverFps: 56 };
   private measuredFrames = 0;
   private measuredTime = 0;
   private fastWindows = 0;
@@ -770,6 +771,7 @@ export class GameVisuals {
   setLowGraphics(enabled: boolean): void {
     if (enabled === this.lowGraphics) return;
     this.lowGraphics = enabled;
+    this.resetRenderQualityMeasurements();
     this.updateBackdropDetails();
     this.updateTerrainMaterials();
     this.edgeGlowMat.visible = this.stripeGlowMat.visible = this.windowMat.visible = !enabled;
@@ -871,7 +873,7 @@ export class GameVisuals {
 
   render(snapshot: GameSnapshot, physics: GamePhysics, delta: number, running = true, impactFrozen = false, wallDelta = delta,
     slowMotion = 0, spectatedPlayer?: RoomPlayer): void {
-    this.updateRenderQuality(running && !this.lowGraphics, wallDelta);
+    this.updateRenderQuality(running, wallDelta);
     // Resizing clears the WebGL canvas. Do it only when this frame will redraw it.
     if (this.resizePending) this.resize();
     const sceneDelta = impactFrozen ? 0 : delta;
@@ -988,23 +990,26 @@ export class GameVisuals {
         const fps = this.measuredFrames / this.measuredTime;
         this.measuredFrames = 0;
         this.measuredTime = 0;
-        if (fps < 45 && this.qualityLevel < 2) {
-          this.qualityLevel++;
+        const quality = this.lowGraphics ? this.lowRenderQuality : this.normalRenderQuality;
+        if (fps < quality.dropFps && quality.level < 2) {
+          quality.level++;
           this.fastWindows = 0;
           this.requestResize();
-        } else if (fps >= 48.5 && this.qualityLevel > 0) {
+        } else if (fps >= quality.recoverFps && quality.level > 0) {
           if (++this.fastWindows >= 5) {
-            this.qualityLevel--;
+            quality.level--;
             this.fastWindows = 0;
             this.requestResize();
           }
         } else this.fastWindows = 0;
       }
-    } else {
-      this.measuredFrames = 0;
-      this.measuredTime = 0;
-      this.fastWindows = 0;
-    }
+    } else this.resetRenderQualityMeasurements();
+  }
+
+  private resetRenderQualityMeasurements(): void {
+    this.measuredFrames = 0;
+    this.measuredTime = 0;
+    this.fastWindows = 0;
   }
 
   private readonly requestResize = (): void => { this.resizePending = true; };
@@ -1013,9 +1018,9 @@ export class GameVisuals {
     this.resizePending = false;
     const width = this.host.clientWidth || window.innerWidth;
     const height = this.host.clientHeight || window.innerHeight;
-    const qualityLevel = this.lowGraphics ? 0 : this.qualityLevel;
+    const quality = this.lowGraphics ? this.lowRenderQuality : this.normalRenderQuality;
     const pixelBudget = (this.mobileGpu ? [1_200_000, 900_000, 700_000] :
-      [2_400_000, 1_600_000, 1_100_000])[qualityLevel];
+      [2_400_000, 1_600_000, 1_100_000])[quality.level];
     const ratioLimit = this.mobileGpu ? 1.25 : 1.5;
     const pixelRatio = Math.max(.5,
       Math.min(window.devicePixelRatio || 1, ratioLimit, Math.sqrt(pixelBudget / (width * height))));

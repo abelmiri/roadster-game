@@ -18,7 +18,7 @@ import { RunMissionTracker, type MissionStats } from './missionStats';
 import { carModel, type CarModelId } from './carModels';
 import { RAGDOLL_PARTS, Ragdoll, type RagdollImpact, type RagdollPartName, type RagdollGroundEvent, type RagdollSnapshot } from './ragdoll';
 import { RAGDOLL_PART_SHAPES } from './ragdollParts';
-import { FIXED_STEP } from './timing';
+import { FIXED_STEP, LOW_GRAPHICS_STEP } from './timing';
 
 export { FIXED_STEP } from './timing';
 export const START_SPEED = 60 / 3.6;
@@ -151,7 +151,9 @@ export class GamePhysics {
   readonly chunks = new Map<number, ActiveChunk>();
   readonly world: World;
   private readonly standardSolverIterations: number;
+  private stepDuration = FIXED_STEP;
   private lowGraphics = false;
+  private simplifyObjects = false;
   readonly car: RigidBody;
   readonly wheels: [RigidBody, RigidBody];
   private readonly events: EventQueue;
@@ -253,7 +255,7 @@ export class GamePhysics {
     this.selectVehicle(loadout?.vehicle ?? 'roadster');
     this.previousPoliceX = this.currentPoliceX = this.pursuit.x;
     this.world = new RAPIER.World({ x: 0, y: -ROAD_GRAVITY });
-    this.world.timestep = FIXED_STEP;
+    this.world.timestep = this.fixedStep;
     this.standardSolverIterations = this.world.numSolverIterations;
     this.events = new RAPIER.EventQueue(true);
 
@@ -486,7 +488,7 @@ export class GamePhysics {
       for (const collider of actor.colliders) this.ragdollColliders.set(collider.handle, actor);
     }
     for (const [id, actor] of this.ragdolls) {
-      if (actor.spec.x >= x - 110 && actor.hitAge < 8 && actor.bodies.torso.translation().x < x + 135) continue;
+      if (actor.spec.x >= x - 110 && !actor.expired && actor.bodies.torso.translation().x < x + 135) continue;
       for (const collider of actor.colliders) this.ragdollColliders.delete(collider.handle);
       actor.dispose();
       this.ragdolls.delete(id);
@@ -500,6 +502,10 @@ export class GamePhysics {
     const actor = this.ragdollColliders.get(ragdollHandle);
     const partName = actor?.partForCollider(ragdollHandle);
     if (!actor || !partName) return;
+    if (this.lowGraphics) {
+      if (actor.toss(impact)) this.recordRagdollRam(actor);
+      return;
+    }
     const struckPart = actor.bodies[partName];
     const partPosition = struckPart.translation();
     if (actor.launch({ ...impact, x: partPosition.x, y: partPosition.y,
@@ -534,7 +540,7 @@ export class GamePhysics {
   }
 
   private crushRagdolls(vx: number, vy: number): void {
-    if (!this.ragdolls.size) return;
+    if (this.lowGraphics || !this.ragdolls.size) return;
     for (const handle of this.carColliders) {
       const vehiclePart = this.world.getCollider(handle);
       const center = vehiclePart.translation();
@@ -567,6 +573,7 @@ export class GamePhysics {
   }
 
   private resolveRagdollContact(first: number, second: number): void {
+    if (this.lowGraphics) return;
     const firstActor = this.ragdollColliders.get(first);
     const secondActor = this.ragdollColliders.get(second);
     if (!firstActor || !secondActor || firstActor === secondActor) return;
@@ -612,7 +619,7 @@ export class GamePhysics {
   }
 
   private collectRagdollGroundImpacts(): void {
-    for (const event of this.ragdollGroundEvents) event.age += FIXED_STEP;
+    for (const event of this.ragdollGroundEvents) event.age += this.fixedStep;
     while (this.ragdollGroundEvents.length && this.ragdollGroundEvents[0].age > 1.6) {
       this.ragdollGroundEvents.shift();
     }
@@ -644,14 +651,14 @@ export class GamePhysics {
     if (!controls.boost || unlimited) this.boostExhausted = false;
     this.boostOn = controls.boost && (unlimited || !this.boostExhausted && this.charge > 0.01);
     const stats = this.carStats;
-    this.rampBoostSpeed = Math.max(0, this.rampBoostSpeed - 5 * FIXED_STEP);
-    this.rampBoostTime = Math.max(0, this.rampBoostTime - FIXED_STEP);
+    this.rampBoostSpeed = Math.max(0, this.rampBoostSpeed - 5 * this.fixedStep);
+    this.rampBoostTime = Math.max(0, this.rampBoostTime - this.fixedStep);
     const cruiseSpeed = cruiseSpeedForDistance(this.distance);
     const target = Math.max(this.rampBoostSpeed, cruiseSpeed + (this.boostOn ? 9 * stats.boostPower : 0));
     const acceleration = this.boostOn ? 18 * stats.boostPower : this.isGrounded ? 7 : 3;
-    if (!unlimited) this.charge = clamp(this.charge + FIXED_STEP * (this.boostOn ? -0.48 : 0.19) / stats.boostCapacity, 0, 1);
+    if (!unlimited) this.charge = clamp(this.charge + this.fixedStep * (this.boostOn ? -0.48 : 0.19) / stats.boostCapacity, 0, 1);
     if (!unlimited && this.boostOn && this.charge <= 0.01) this.boostExhausted = true;
-    return clamp(speed + clamp(target - speed, -5 * FIXED_STEP, acceleration * FIXED_STEP), 6,
+    return clamp(speed + clamp(target - speed, -5 * this.fixedStep, acceleration * this.fixedStep), 6,
       Math.max(this.rampBoostSpeed, cruiseSpeed + 9 * stats.boostPower));
   }
 
@@ -710,7 +717,7 @@ export class GamePhysics {
     // Both tires sit inside the ring; account for the wheelbase's chord.
     const radius = Math.sqrt((active.spec.radius - CAR_WHEEL_RADIUS) ** 2 - CAR_WHEEL_OFFSET ** 2) + CAR_AXLE_Y;
     active.speed = this.driveSpeed(active.speed, controls);
-    active.progress = Math.min(Math.PI * 2, active.progress + active.speed * FIXED_STEP / radius);
+    active.progress = Math.min(Math.PI * 2, active.progress + active.speed * this.fixedStep / radius);
     const angle = geometry.angle + active.progress;
     const theta = angle - Math.PI / 2;
     this.updateHazards();
@@ -732,12 +739,12 @@ export class GamePhysics {
     this.car.setAngvel(active.speed / radius, true);
     this.isGrounded = true;
     this.fansOn = true;
-    this.wheelAngle -= active.speed * FIXED_STEP / CAR_WHEEL_RADIUS;
+    this.wheelAngle -= active.speed * this.fixedStep / CAR_WHEEL_RADIUS;
     this.syncWheels();
     this.suspension.update({ grounded: true,
       normalAcceleration: active.speed * active.speed / radius + ROAD_GRAVITY * (Math.cos(angle) - 1),
-      roadAngularAcceleration: 0, forwardAcceleration: 0, suction: true }, FIXED_STEP);
-    this.pursuit.update(FIXED_STEP, this.boostOn, { x: this.car.translation().x, speed: active.speed });
+      roadAngularAcceleration: 0, forwardAcceleration: 0, suction: true }, this.fixedStep);
+    this.pursuit.update(this.fixedStep, this.boostOn, { x: this.car.translation().x, speed: active.speed });
     this.currentPoliceX = this.pursuit.x;
     this.furthestX = Math.max(this.furthestX, this.car.translation().x);
     if (active.progress >= Math.PI * 2) {
@@ -761,7 +768,7 @@ export class GamePhysics {
 
   private updatePursuit(): void {
     const p = this.car.translation();
-    this.pursuit.update(FIXED_STEP, this.boostOn, { x: p.x, speed: this.car.linvel().x });
+    this.pursuit.update(this.fixedStep, this.boostOn, { x: p.x, speed: this.car.linvel().x });
     this.currentPoliceX = this.pursuit.x;
     if (!this.pursuit.disabled && this.pursuit.visibility > 0.5 && Math.abs(p.x - this.pursuit.x) <= 3.9) {
       const policeY = this.roadSupport(this.pursuit.x)?.y ?? roadHeight(this.pursuit.x) + CAR_BODY_CLEARANCE;
@@ -786,10 +793,29 @@ export class GamePhysics {
     if (!this.crashed) this.damage.upgradeArmor(stats.armor);
   }
 
-  setLowGraphics(enabled: boolean): void {
-    if (enabled === this.lowGraphics) return;
+  get fixedStep(): number { return this.stepDuration; }
+
+  setLowGraphics(enabled: boolean, { simplifyObjects = true } = {}): void {
+    if (enabled && !this.lowGraphics) {
+      for (const actor of this.ragdolls.values()) {
+        if (!actor.hit) continue;
+        const { x, y } = actor.bodies.torso.linvel();
+        actor.toss({ vx: x, vy: y });
+      }
+      this.debrisShards.clear();
+      this.policeWreck?.dispose();
+      this.policeWreck = null;
+    }
     this.lowGraphics = enabled;
-    this.world.numSolverIterations = enabled ? 2 : this.standardSolverIterations;
+    const step = enabled ? LOW_GRAPHICS_STEP : FIXED_STEP;
+    if (step !== this.stepDuration) {
+      this.stepDuration = step;
+      this.world.timestep = step;
+    }
+    const simplify = enabled && simplifyObjects;
+    if (simplify === this.simplifyObjects) return;
+    this.simplifyObjects = simplify;
+    this.world.numSolverIterations = simplify ? 2 : this.standardSolverIterations;
   }
 
   private updateWeapon(controls: Controls): void {
@@ -810,7 +836,7 @@ export class GamePhysics {
     const boxes = new Map(this.randomBoxStates.map(box => [box.id, box]));
     for (const box of boxes.values()) targets.push({ id: box.id, kind: 'box', x: box.x, y: box.y,
       radius: .58, health: this.boxHealth.get(box.id) ?? BOX_MAX_HEALTH,
-      vy: box.airborne && !this.lowGraphics ? Math.cos(this.time * 1.5 + box.phase) * .045 * 1.5 : 0 });
+      vy: box.airborne && !this.simplifyObjects ? Math.cos(this.time * 1.5 + box.phase) * .045 * 1.5 : 0 });
     for (const actor of this.ragdolls.values()) {
       for (const part of RAGDOLL_PARTS) {
         if (!actor.hasPart(part)) continue;
@@ -824,7 +850,7 @@ export class GamePhysics {
       }
     }
     if (!this.pursuit.disabled && this.pursuit.visibility > .5) {
-      const policeVx = clamp((this.pursuit.x - this.previousPoliceX) / FIXED_STEP, -100, 100);
+      const policeVx = clamp((this.pursuit.x - this.previousPoliceX) / this.fixedStep, -100, 100);
       targets.push({ id: 'police', kind: 'police', x: this.pursuit.x,
         y: (this.roadSupport(this.pursuit.x)?.y ?? roadHeight(this.pursuit.x) + CAR_BODY_CLEARANCE) + .20,
         vx: policeVx, vy: roadSlope(this.pursuit.x) * policeVx,
@@ -834,15 +860,17 @@ export class GamePhysics {
     const body = sprungBodyPose({ ...p, angle: this.car.rotation() },
       this.activeLoop ? this.suspension.offset : 0, this.activeLoop ? this.suspension.pitch : 0);
     const v = this.car.linvel();
-    this.weapon.step(FIXED_STEP, controls, { ...body, vx: v.x, vy: v.y }, targets, (target, _damage, hit) => {
+    this.weapon.step(this.fixedStep, controls, { ...body, vx: v.x, vy: v.y }, targets, (target, _damage, hit) => {
       if (target.kind === 'ragdoll') {
         const [id, partName] = target.id.slice('ragdoll-'.length).split(':');
         const actor = this.ragdolls.get(Number(id));
         if (actor && RAGDOLL_PARTS.includes(partName as RagdollPartName)) {
           const part = partName as RagdollPartName;
           const impact = { x: hit.x, y: hit.y, vx: hit.vx, vy: hit.vy, angle: Math.atan2(hit.vy, hit.vx) };
-          if (hit.weapon === 'rocket-launcher' || hit.weapon === 'missile-launcher') {
-            actor.blast({ ...impact, x: hit.originX, y: hit.originY });
+          const explosive = hit.weapon === 'rocket-launcher' || hit.weapon === 'missile-launcher';
+          if (this.lowGraphics || explosive) {
+            if (this.lowGraphics) actor.toss(impact);
+            else actor.blast({ ...impact, x: hit.originX, y: hit.originY });
             const prefix = `ragdoll-${id}:`;
             for (const candidate of targets) if (candidate.kind === 'ragdoll' && candidate.id.startsWith(prefix)) {
               candidate.health = 0;
@@ -863,13 +891,16 @@ export class GamePhysics {
         this.policeHealth = target.health;
         if (destroyed) {
           this.policeDestroyed++;
-          const support = this.roadSupport(this.pursuit.x);
-          this.policeWreck?.dispose();
-          this.policeWreck = new PoliceWreck(this.world, this.policeDestroyed,
-            { x: this.pursuit.x, y: target.y - .2, angle: support?.angle ?? 0 }, this.pursuit.speed);
+          if (!this.lowGraphics) {
+            const support = this.roadSupport(this.pursuit.x);
+            this.policeWreck?.dispose();
+            this.policeWreck = new PoliceWreck(this.world, this.policeDestroyed,
+              { x: this.pursuit.x, y: target.y - .2, angle: support?.angle ?? 0 }, this.pursuit.speed);
+          }
           this.pursuit.disable(8);
           this.addBreakEvent({ hazardId: 'police', kind: 'police', x: target.x, y: target.y,
             speed: this.car.linvel().x, source: 'weapon' });
+          if (this.lowGraphics) return 'explosion-only';
         }
       } else if (target.kind === 'box') {
         this.boxHealth.set(target.id, target.health);
@@ -885,14 +916,17 @@ export class GamePhysics {
           if (reward?.kind === 'health') this.damage.restoreUnit();
           else if (reward?.kind === 'ammo') this.weapon.refillActive();
           this.boxHealth.delete(target.id);
+          if (reward && this.lowGraphics) return 'explosion-only';
         }
       } else {
         const hazard = active.get(target.id);
         if (!hazard || hazard.health <= 0) return;
         this.showHealthHit(target.id, hazard.spec.kind === 'drone' ? 'drone' : 'hazard',
           hazard.x, hazard.y, target.health, hazard.maxHealth);
-        if (target.health === 0) this.breakHazard(hazard, 'weapon', this.car.linvel().x);
-        else hazard.health = target.health;
+        if (target.health === 0) {
+          this.breakHazard(hazard, 'weapon', this.car.linvel().x);
+          if (this.lowGraphics) return 'explosion-only';
+        } else hazard.health = target.health;
       }
     }, x => this.generator.hasRoad(x) ? roadHeight(x) : -Infinity, impact => this.emitWeaponSparks(impact));
     this.runMissions.recordWeapon(this.weapon.activeId, this.weapon.ammoFor(this.weapon.activeId), this.weapon.shotsFired);
@@ -923,10 +957,13 @@ export class GamePhysics {
   }
 
   private addBreakEvent(event: Omit<BreakEvent, 'serial' | 'age'>): void {
-    const recorded = { ...event, serial: ++this.breakSerial, age: 0 };
+    const recorded = { ...event, serial: ++this.breakSerial, age: 0, effectOnly: this.lowGraphics };
+    if (recorded.effectOnly && event.source === 'ram') {
+      this.weapon.showExplosion(event.x, event.y, event.kind === 'barrier' ? '#ff806d' : '#5cebdc');
+    }
     this.breakEvents.push(recorded);
     if (this.breakEvents.length > 32) this.breakEvents.shift();
-    this.debrisShards.spawn(recorded, this.lowGraphics);
+    this.debrisShards.spawn(recorded);
   }
 
   private readonly onDebrisHit = (actor: Ragdoll): void => {
@@ -961,7 +998,7 @@ export class GamePhysics {
 
   private advancePoliceWreck(): void {
     if (!this.policeWreck) return;
-    this.policeWreck.beforeStep(FIXED_STEP);
+    this.policeWreck.beforeStep(this.fixedStep);
     if (this.policeWreck.age > 10 || this.car.translation().x - this.policeWreck.body.translation().x > 75) {
       this.policeWreck.dispose();
       this.policeWreck = null;
@@ -969,7 +1006,7 @@ export class GamePhysics {
   }
 
   private ageSparks(): void {
-    for (const event of this.sparkEvents) event.age += FIXED_STEP;
+    for (const event of this.sparkEvents) event.age += this.fixedStep;
     while (this.sparkEvents.length && this.sparkEvents[0].age > 2.5) this.sparkEvents.shift();
   }
 
@@ -991,35 +1028,35 @@ export class GamePhysics {
     this.runMissions.step({ distance: this.distance, speed: this.activeLoop?.speed ?? this.car.linvel().x,
       grounded: this.isGrounded, loop: this.activeLoop !== null, crashed: this.crashed,
       boost: this.boostOn, impacts: this.damage.impactSerial, loops: this.loopCompletions,
-      police: this.policeDestroyed, boxes: this.boxRewards.serial, ramps: this.rampBoostSerial }, FIXED_STEP);
+      police: this.policeDestroyed, boxes: this.boxRewards.serial, ramps: this.rampBoostSerial }, this.fixedStep);
   }
 
   private stepDriving(controls: Controls): void {
     this.jumpJetActive = false;
     this.frontJetActive = this.rearJetActive = false;
-    this.damage.step(FIXED_STEP);
-    this.boxRewards.step(FIXED_STEP);
+    this.damage.step(this.fixedStep);
+    this.boxRewards.step(this.fixedStep);
     this.previousPoliceX = this.currentPoliceX;
     this.previousSuspensionOffset = this.suspension.offset;
     this.previousSuspensionPitch = this.suspension.pitch;
     const nextPoses = this.previous;
     this.previous = this.current;
     this.current = nextPoses;
-    this.time += FIXED_STEP;
+    this.time += this.fixedStep;
     this.ageSparks();
     for (const [id, event] of this.healthHitEvents) {
-      event.age += FIXED_STEP;
+      event.age += this.fixedStep;
       if (event.age > 2.4) this.healthHitEvents.delete(id);
     }
     this.advancePoliceWreck();
-    for (const event of this.breakEvents) event.age += FIXED_STEP;
+    for (const event of this.breakEvents) event.age += this.fixedStep;
     while (this.breakEvents.length && this.breakEvents[0].age > 2.5) this.breakEvents.shift();
-    this.jumpLock = Math.max(0, this.jumpLock - FIXED_STEP);
+    this.jumpLock = Math.max(0, this.jumpLock - this.fixedStep);
     const before = this.contactBody();
     this.ensureChunks(before.x);
     this.syncRagdolls(before.x);
-    for (const actor of this.ragdolls.values()) actor.beforeStep(FIXED_STEP);
-    this.debrisShards.step(FIXED_STEP, this.generator, this.ragdolls, this.onDebrisHit);
+    for (const actor of this.ragdolls.values()) actor.beforeStep(this.fixedStep);
+    this.debrisShards.step(this.fixedStep, this.generator, this.ragdolls, this.onDebrisHit);
     if (this.stepLoop(controls)) {
       this.airborneRotation = 0;
       this.airborneFlips = 0;
@@ -1061,7 +1098,7 @@ export class GamePhysics {
     }
     before.vx = this.driveSpeed(before.vx, controls);
     if (controls.jumpHeld && this.jumpCount > 0 && this.jumpHoldTime < JUMP_THRUST_DURATION && before.vy > 0) {
-      const thrustTime = Math.min(FIXED_STEP, JUMP_THRUST_DURATION - this.jumpHoldTime);
+      const thrustTime = Math.min(this.fixedStep, JUMP_THRUST_DURATION - this.jumpHoldTime);
       before.vy += 14 * thrustTime;
       this.jumpHoldTime += thrustTime;
       this.jumpJetActive = true;
@@ -1072,7 +1109,7 @@ export class GamePhysics {
     // The chassis remains a free body: springs, dampers, tire impulses, gravity
     // and finite fan forces determine its motion on the road and in the air.
     const wasGrounded = this.isGrounded;
-    const body = this.roadContact.step(before, controls.suction && this.jumpLock <= 0.08, FIXED_STEP, this.jumpJetActive,
+    const body = this.roadContact.step(before, controls.suction && this.jumpLock <= 0.08, this.fixedStep, this.jumpJetActive,
       { front: controls.frontJet, rear: controls.rearJet });
     if (this.roadContact.undershot) this.crashed = true;
     this.isGrounded = this.roadContact.wheels.some((wheel) => wheel.grounded);
@@ -1100,7 +1137,9 @@ export class GamePhysics {
       const hazard = this.carColliders.has(first) ? this.hazardColliders.get(second)
         : this.carColliders.has(second) ? this.hazardColliders.get(first) : undefined;
       if (hazard && hazard.health > 0) {
-        this.emitSparks(hazard.x - Math.sign(body.vx) * 0.5, hazard.y, body.vx, body.vy);
+        if (!this.lowGraphics) {
+          this.emitSparks(hazard.x - Math.sign(body.vx) * 0.5, hazard.y, body.vx, body.vy);
+        }
         this.registerImpact('road');
         this.breakHazard(hazard, 'ram', body.vx);
       }
@@ -1197,16 +1236,16 @@ export class GamePhysics {
     const nextPoses = this.previous;
     this.previous = this.current;
     this.current = nextPoses;
-    this.time += FIXED_STEP;
+    this.time += this.fixedStep;
     this.ageSparks();
     this.advancePoliceWreck();
-    for (const event of this.breakEvents) event.age += FIXED_STEP;
+    for (const event of this.breakEvents) event.age += this.fixedStep;
     const carX = this.car.translation().x;
     const frontX = this.wheels[0].translation().x;
     const rearX = this.wheels[1].translation().x;
     this.ensureChunks(Math.max(carX, frontX, rearX), Math.min(carX, frontX, rearX));
-    for (const actor of this.ragdolls.values()) actor.beforeStep(FIXED_STEP);
-    this.debrisShards.step(FIXED_STEP, this.generator, this.ragdolls, this.onDebrisHit);
+    for (const actor of this.ragdolls.values()) actor.beforeStep(this.fixedStep);
+    this.debrisShards.step(this.fixedStep, this.generator, this.ragdolls, this.onDebrisHit);
     this.updateHazards();
     const velocityBefore = this.car.linvel();
     const spinBefore = this.car.angvel();
@@ -1232,7 +1271,7 @@ export class GamePhysics {
     this.collectRagdollGroundImpacts();
     const p = this.car.translation();
     const v = this.car.linvel();
-    this.weapon.step(FIXED_STEP, {}, { ...p, angle: this.car.rotation(), vx: v.x, vy: v.y }, [], () => {}, roadHeight);
+    this.weapon.step(this.fixedStep, {}, { ...p, angle: this.car.rotation(), vx: v.x, vy: v.y }, [], () => {}, roadHeight);
     this.readPoses(this.current);
   }
 
@@ -1256,7 +1295,7 @@ export class GamePhysics {
     if (this.distance < BOX_UNLOCK_DISTANCE) return [];
     const boxes: RandomBoxSpec[] = [];
     for (const chunk of this.chunks.values()) for (const box of chunk.spec.boxes) {
-      if (!this.boxRewards.opened.has(box.id)) boxes.push(box.airborne && !this.lowGraphics
+      if (!this.boxRewards.opened.has(box.id)) boxes.push(box.airborne && !this.simplifyObjects
         ? { ...box, y: box.y + Math.sin(this.time * 1.5 + box.phase) * .045 } : box);
     }
     return boxes;

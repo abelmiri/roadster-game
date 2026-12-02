@@ -1,5 +1,4 @@
 import type { GamePhysics, Controls, GameSnapshot } from './game/physics';
-import { FIXED_STEP } from './game/timing';
 import type { GameVisuals, GameMap } from './game/visuals';
 import { EARTH_GRAVITY, MOON_GRAVITY, setRoadGravity } from './game/wheelContact';
 import { GameAudio } from './game/audio';
@@ -265,7 +264,8 @@ let distanceRewardHighlightUntil = 0;
 let status: GameStatus = 'loading';
 let Physics: typeof GamePhysics;
 let physics: GamePhysics;
-let visuals: GameVisuals;
+let visuals: GameVisuals | undefined;
+let loadingVisuals: Promise<void> | undefined;
 let race: LanRace | null = null;
 const lan = new LanLobby(element, changeLanRoom, () => openMultiplayer());
 let accumulator = 0;
@@ -683,6 +683,7 @@ function updateMusicButton(): void {
 
 function updateLowGraphicsButton(): void {
   gameShell.classList.toggle('is-low-graphics', lowGraphics);
+  gameShell.classList.toggle('has-flat-background', !showGameScene());
   lowGraphicsButton.setAttribute('aria-pressed', String(lowGraphics));
   lowGraphicsButton.setAttribute('aria-label', t('lowGraphics'));
   lowGraphicsButton.title = t('lowGraphicsTitle');
@@ -997,7 +998,7 @@ function updateLanguage(): void {
   updateFullscreenButton();
   updatePauseButton();
   lan.updateLanguage();
-  updateHud(race ? race.physics.snapshot(1) : physics?.snapshot(Math.min(1, accumulator / FIXED_STEP)));
+  updateHud(race ? race.physics.snapshot(1) : physics?.snapshot(Math.min(1, accumulator / physics.fixedStep)));
   if (!race && (status === 'ready' || status === 'paused' || status === 'crashed')) setOverlay(status);
   else if (status === 'loading') setOverlay('ready');
   if (failureKey) renderFailure();
@@ -1030,11 +1031,11 @@ function changeLanRoom(room: LanRoom | null): void {
     clearHeld();
     jumpQueued = false;
     setRoadGravity(selectedMap === 'moon' ? MOON_GRAVITY : EARTH_GRAVITY);
-    visuals.updateRivals([], 0, 0);
-    visuals.setMap(selectedMap);
-    visuals.setVehicle(player.selectedVehicle);
-    visuals.setPaint(player.selectedPaint);
-    visuals.resetCameraForRun();
+    visuals?.updateRivals([], 0, 0);
+    visuals?.setMap(selectedMap);
+    visuals?.setVehicle(player.selectedVehicle);
+    visuals?.setPaint(player.selectedPaint);
+    visuals?.resetCameraForRun();
     audio.reset();
     gameShell.classList.remove('is-lan-race');
     if (status === 'ready' || status === 'paused' || status === 'crashed') setOverlay(status);
@@ -1046,12 +1047,13 @@ function changeLanRoom(room: LanRoom | null): void {
   jumpQueued = false;
   setRoadGravity(EARTH_GRAVITY);
   const game = new Physics(7, undefined, box => hash(box.phase + room.round));
+  game.setLowGraphics(lowGraphics, { simplifyObjects: false });
   race = { physics: game, round: room.round, accumulator: 0, district: 0, soloAim: aimDirection };
   aimDirection = 1;
-  visuals.setMap('earth');
-  visuals.setVehicle('roadster');
-  visuals.setPaint(room.players.find(member => member.id === lan.id)?.paint ?? 'white');
-  visuals.resetCameraForRun();
+  visuals?.setMap('earth');
+  visuals?.setVehicle('roadster');
+  visuals?.setPaint(room.players.find(member => member.id === lan.id)?.paint ?? 'white');
+  visuals?.resetCameraForRun();
   audio.reset();
   audio.play('start');
   gameShell.classList.add('is-lan-race');
@@ -1092,7 +1094,7 @@ async function start(): Promise<void> {
     physics.dispose();
     resetTrackCaches();
     physics = createSoloGame();
-    visuals.resetCameraForRun();
+    visuals?.resetCameraForRun();
     audio.reset();
     accumulator = 0;
     holdInterpolation = false;
@@ -1333,7 +1335,7 @@ bindTouch('touch-fire', 'fire');
 function turnWeapon(direction: AimDirection = aimDirection === 1 ? -1 : 1): void {
   if (dialogBlocked()) return;
   aimDirection = direction;
-  updateHud(race ? race.physics.snapshot(1) : physics?.snapshot(Math.min(1, accumulator / FIXED_STEP)));
+  updateHud(race ? race.physics.snapshot(1) : physics?.snapshot(Math.min(1, accumulator / physics.fixedStep)));
 }
 element('touch-aim').addEventListener('click', () => { if (!element('touch-aim').hidden && !touchLayout.editing && armory.hidden && recordDialog.hidden && coinDialog.hidden) turnWeapon(); });
 element('weapon-aim').addEventListener('click', () => { turnWeapon(); element('weapon-aim').blur(); });
@@ -1410,7 +1412,7 @@ purchaseConfirm.addEventListener('click', () => {
   } else if (quote.kind === 'weapon-upgrade') physics.upgradeWeapon(quote.id, player.weaponLevel(quote.id));
   else if (quote.kind === 'car-upgrade') physics.upgradeCar(player.carUpgrades);
   else if (quote.kind === 'vehicle') applySelectedVehicle();
-  else visuals.setPaint(player.selectedPaint);
+  else visuals?.setPaint(player.selectedPaint);
   refreshArmory(); updateHud(physics.snapshot(1)); closePurchase();
   void sync?.flush().catch(accountError);
   void audio.unlock().then(() => audio.play('click'));
@@ -1460,7 +1462,7 @@ function applyMap(map: GameMap): void {
   try { progressStorage?.setItem('roadster-map', map); } catch { /* Storage is optional. */ }
   setRoadGravity(map === 'moon' ? MOON_GRAVITY : EARTH_GRAVITY);
   if (status !== 'loading' && status !== 'error') physics.world.gravity = { x: 0, y: -(map === 'moon' ? MOON_GRAVITY : EARTH_GRAVITY) };
-  visuals.setMap(map);
+  visuals?.setMap(map);
   refreshMapDialog();
 }
 function openMap(opener: HTMLButtonElement): void {
@@ -1584,9 +1586,9 @@ for (const tab of ['weapons','car'] as const) {
 }
 function applySelectedVehicle(): void {
   physics.selectVehicle(player.selectedVehicle);
-  visuals.setVehicle(player.selectedVehicle);
-  visuals.setPaint(player.selectedPaint);
-  visuals.render(physics.snapshot(1), physics, 0, false);
+  visuals?.setVehicle(player.selectedVehicle);
+  visuals?.setPaint(player.selectedPaint);
+  if (showGameScene()) visuals?.render(physics.snapshot(1), physics, 0, false);
   textIfChanged(element('paint-feedback'), '');
 }
 for (const model of CAR_MODELS) element(`vehicle-${model.id}`).addEventListener('click', () => {
@@ -1609,7 +1611,7 @@ for (const paint of ALL_CAR_PAINTS) element(`paint-${paint.id}`).addEventListene
   if (dialogBlocked()) return;
   if (player.ownsPaint(paint.id)) player.selectPaint(paint.id);
   else { requestPurchase({ kind: 'paint', id: paint.id }, element<HTMLButtonElement>(`paint-${paint.id}`)); return; }
-  visuals.setPaint(player.selectedPaint);
+  visuals?.setPaint(player.selectedPaint);
   textIfChanged(element('paint-feedback'), t('paintApplied', { color: t(`paint${paint.id[0].toUpperCase() + paint.id.slice(1)}` as MessageKey) }));
   refreshArmory(); updateHud(physics.snapshot(1));
   void audio.unlock().then(() => audio.play('click'));
@@ -1865,6 +1867,7 @@ lowGraphicsButton.addEventListener('click', () => {
   lowGraphics = !lowGraphics;
   try { progressStorage?.setItem(lowGraphicsKey, lowGraphics ? '1' : '0'); } catch { /* Optional preference storage. */ }
   physics?.setLowGraphics(lowGraphics);
+  race?.physics.setLowGraphics(lowGraphics, { simplifyObjects: false });
   visuals?.setLowGraphics(lowGraphics);
   nextFrameAt = -Infinity;
   updateLowGraphicsButton();
@@ -1902,12 +1905,41 @@ function fail(key: 'bootError' | 'runtimeError'): void {
   renderFailure();
 }
 
+function showGameScene(): boolean {
+  if (!lowGraphics) return true;
+  if (race) return lan.room?.phase !== 'results';
+  return (status === 'running' && mobileSettingsDialog.hidden) || (status === 'crashed' && crashMenuHidden);
+}
+
+function initializeVisuals(Visuals: typeof GameVisuals): void {
+  const view = new Visuals(sceneElement);
+  view.setLowGraphics(lowGraphics);
+  view.setVehicle(race ? 'roadster' : player.selectedVehicle);
+  view.setPaint(race ? lan.room?.players.find(member => member.id === lan.id)?.paint ?? 'white' : player.selectedPaint);
+  view.setMap(race ? 'earth' : selectedMap);
+  visuals = view;
+}
+
 function frame(now: number): void {
+  if (status === 'error') return;
+  const showScene = showGameScene();
+  gameShell.classList.toggle('has-flat-background', !showScene || !visuals);
+  if (showScene && !visuals && !document.hidden) {
+    loadingVisuals ??= import('./game/visuals').then(({ GameVisuals }) => initializeVisuals(GameVisuals))
+      .catch(error => {
+        console.error('Roadster could not load its game scene', error);
+        if (race) lan.leave(false);
+        fail('bootError');
+      });
+    lastFrame = now;
+    requestAnimationFrame(frame);
+    return;
+  }
   // Cap the presentation cadence independently of the display's refresh rate.
-  // Simulation still uses its fixed 120 Hz physics step for stable handling.
+  // Simulation uses its own fixed step for each graphics mode.
   const mode = race ? (lan.room?.phase === 'results' ? 'menu' : 'play')
     : status === 'running' && mobileSettingsDialog.hidden ? 'play' : status === 'crashed' ? 'crash' : 'menu';
-  const fps = mode === 'menu' ? 15 : lowGraphics ? 45 : mode === 'crash' ? 30 : 60;
+  const fps = mode === 'menu' ? 15 : !lowGraphics && mode === 'crash' ? 30 : 60;
   const interval = 1000 / fps;
   if (mode !== lastFrameMode) { nextFrameAt = now; lastFrameMode = mode; }
   if (document.hidden || now + 0.5 < nextFrameAt) {
@@ -1940,10 +1972,11 @@ function drivingControls(): Controls {
 
 function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: number): void {
   const game = active.physics;
+  const step = game.fixedStep;
   const racing = room.phase === 'racing';
   if (racing) {
     active.accumulator = Math.min(active.accumulator + delta, .15);
-    while (active.accumulator >= FIXED_STEP) {
+    while (active.accumulator >= step) {
       if (game.crashed) game.stepWreck();
       else {
         const impact = game.impactSerial;
@@ -1954,28 +1987,30 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
         if (game.explosionSerial !== explosion) audio.play('explosion');
         if (game.crashed) { clearHeld(); audio.play('crash'); }
       }
-      active.accumulator -= FIXED_STEP;
+      active.accumulator -= step;
     }
   }
-  const snapshot = game.snapshot(racing ? active.accumulator / FIXED_STEP : room.phase === 'results' ? 1 : 0);
+  const snapshot = game.snapshot(racing ? active.accumulator / step : room.phase === 'results' ? 1 : 0);
   const drive = {
     car: sprungBodyPose(snapshot.car, snapshot.suspensionOffset, snapshot.suspensionPitch),
     wheels: snapshot.wheels, distance: snapshot.distance, crashed: snapshot.crashed,
   };
   lan.drive(drive, now);
   lan.updateClock(now, snapshot.crashed);
-  const spectatedPlayer = snapshot.crashed ? lan.spectatorTarget() : undefined;
-  const viewDistance = spectatedPlayer?.drive?.distance ?? snapshot.distance;
-  const distanceFromView = (member: LanRoom['players'][number]): number =>
-    Math.abs((member.drive?.distance ?? -10000) - viewDistance);
-  const nearby = room.players.filter(member => member.id !== lan.id && member.id !== spectatedPlayer?.id &&
-    (room.phase === 'countdown' || distanceFromView(member) < 180))
-    .sort((a, b) => distanceFromView(a) - distanceFromView(b))
-    .slice(0, spectatedPlayer ? 15 : 16);
-  if (spectatedPlayer) nearby.unshift(spectatedPlayer);
-  const rivals = room.phase === 'countdown' ? nearby.map(member => ({ ...member, drive })) : nearby;
-  visuals.updateRivals(rivals, lan.id, delta);
-  visuals.render(snapshot, game, racing ? delta : 0, racing, false, delta, 0, spectatedPlayer);
+  if (visuals && showGameScene()) {
+    const spectatedPlayer = snapshot.crashed ? lan.spectatorTarget() : undefined;
+    const viewDistance = spectatedPlayer?.drive?.distance ?? snapshot.distance;
+    const distanceFromView = (member: LanRoom['players'][number]): number =>
+      Math.abs((member.drive?.distance ?? -10000) - viewDistance);
+    const nearby = room.players.filter(member => member.id !== lan.id && member.id !== spectatedPlayer?.id &&
+      (room.phase === 'countdown' || distanceFromView(member) < 180))
+      .sort((a, b) => distanceFromView(a) - distanceFromView(b))
+      .slice(0, spectatedPlayer ? 15 : 16);
+    if (spectatedPlayer) nearby.unshift(spectatedPlayer);
+    const rivals = room.phase === 'countdown' ? nearby.map(member => ({ ...member, drive })) : nearby;
+    visuals.updateRivals(rivals, lan.id, delta);
+    visuals.render(snapshot, game, racing ? delta : 0, racing, false, delta, 0, spectatedPlayer);
+  }
   audio.update(snapshot, racing && !snapshot.crashed);
   active.district = Math.min(2, Math.floor(snapshot.distance / 360));
   if (now - lastHudFrame >= 1000 / 30) {
@@ -1986,7 +2021,7 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
 }
 
 function renderFrame(now: number): void {
-  updateFps?.(now);
+  if (showGameScene()) updateFps?.(now);
   const wallDelta = Math.max(0, (now - lastFrame) / 1000);
   const delta = Math.min(wallDelta, 0.06);
   lastFrame = now;
@@ -1995,6 +2030,7 @@ function renderFrame(now: number): void {
     requestAnimationFrame(frame);
     return;
   }
+  const step = physics.fixedStep;
   let playDelta = 0;
   if (status === 'running' && mobileSettingsDialog.hidden) {
     playDelta = Math.min(impactPause.consume(wallDelta), explosionSlowMotion.consume(wallDelta),
@@ -2004,11 +2040,11 @@ function renderFrame(now: number): void {
   if (status === 'running' && playDelta > 0) {
     accumulator = Math.min(accumulator + playDelta, 0.15);
     let steps = 0;
-    while (accumulator >= FIXED_STEP && steps < 10) {
+    while (accumulator >= step && steps < 10) {
       physics.step(drivingControls());
       holdInterpolation = false;
       jumpQueued = false;
-      accumulator -= FIXED_STEP;
+      accumulator -= step;
       steps++;
       const impacted = physics.impactSerial > lastImpactSerial;
       const exploded = physics.explosionSerial > lastExplosionSerial;
@@ -2039,13 +2075,13 @@ function renderFrame(now: number): void {
   if (status === 'crashed') {
     updateRestartUi();
     accumulator = Math.min(accumulator + delta * WRECK_TIME_SCALE, 0.15);
-    while (accumulator >= FIXED_STEP) {
+    while (accumulator >= step) {
       physics.stepWreck();
-      accumulator -= FIXED_STEP;
+      accumulator -= step;
     }
   }
   const frozen = impactPause.active;
-  const snapshot = physics.snapshot(frozen || holdInterpolation ? 1 : Math.min(1, accumulator / FIXED_STEP));
+  const snapshot = physics.snapshot(frozen || holdInterpolation ? 1 : Math.min(1, accumulator / step));
   if (status === 'running' && snapshot.weapon.id !== loadout.selected
     && loadout.select(snapshot.weapon.id, experience.total)) refreshArmory();
   const simulating = status === 'running' && !frozen && mobileSettingsDialog.hidden;
@@ -2068,8 +2104,12 @@ function renderFrame(now: number): void {
   const timeScale = Math.min(impactPause.timeScale, explosionSlowMotion.timeScale, ragdollSlowMotion.timeScale);
   const slowMotion = status === 'crashed' ? .4
     : status === 'running' || status === 'paused' ? Math.min(1, (1 - timeScale) / (1 - RAGDOLL_MIN_TIME_SCALE)) : 0;
-  visuals.render(snapshot, physics, sceneDelta,
-    simulating || status === 'crashed', frozen, cameraDelta, slowMotion);
+  if (showGameScene()) {
+    visuals?.render(snapshot, physics, sceneDelta,
+      simulating || status === 'crashed', frozen, cameraDelta, slowMotion);
+  } else {
+    gameShell.classList.add('has-flat-background');
+  }
   audio.update(snapshot, simulating);
   if (simulating) {
     const warningDistance = Math.max(7, snapshot.speed * 0.85);
@@ -2130,21 +2170,17 @@ async function restoreProgress(): Promise<void> {
 
 async function boot(): Promise<void> {
   try {
-    const [physicsConstructor, { GameVisuals }] = await Promise.all([
+    const [physicsConstructor, visualsModule] = await Promise.all([
       import('./game/physics').then(module => module.initializePhysics()),
-      import('./game/visuals'),
+      lowGraphics ? undefined : import('./game/visuals'),
       restoreProgress(),
     ]);
     Physics = physicsConstructor;
     syncReady = true;
     physics = createSoloGame();
-    visuals = new GameVisuals(sceneElement);
-    visuals.setLowGraphics(lowGraphics);
-    visuals.setVehicle(player.selectedVehicle);
-    visuals.setPaint(player.selectedPaint);
-    visuals.setMap(selectedMap);
+    if (visualsModule) initializeVisuals(visualsModule.GameVisuals);
     const snapshot = physics.snapshot(0);
-    visuals.render(snapshot, physics, 0, false);
+    if (showGameScene()) visuals?.render(snapshot, physics, 0, false);
     updateHud(snapshot);
     status = 'ready';
     loading.remove();

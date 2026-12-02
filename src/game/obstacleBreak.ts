@@ -2,13 +2,13 @@ import { hash, type HazardKind } from './track';
 
 export interface BreakEvent {
   serial: number; hazardId: string; kind: HazardKind | 'police';
-  x: number; y: number; speed: number; source: 'ram' | 'weapon'; age: number;
+  x: number; y: number; speed: number; source: 'ram' | 'weapon'; age: number; effectOnly?: boolean;
 }
 
-export function breakFragmentCount(event: BreakEvent, lowGraphics = false): number {
-  const count = event.kind === 'police' ? 26 : event.source === 'weapon' ? 24
+export function breakFragmentCount(event: BreakEvent): number {
+  if (event.effectOnly) return 0;
+  return event.kind === 'police' ? 26 : event.source === 'weapon' ? 24
     : event.kind === 'drone' ? 16 : event.kind === 'pulse' ? 18 : 14;
-  return lowGraphics ? Math.ceil(count / 3) : count;
 }
 
 interface FragmentMotion { age: number; life: number; x: number; y: number; vx: number; vy: number }

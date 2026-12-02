@@ -10,6 +10,7 @@ export interface RagdollSnapshot {
   outfit: number;
   hit: boolean;
   hitAge: number;
+  opacity?: number;
   parts: Record<RagdollPartName, BodyPose>;
   burstParts: readonly RagdollPartName[];
   partImpacts: readonly RagdollPartImpact[];
@@ -26,6 +27,7 @@ export interface RagdollPartImpact extends RagdollImpact {
 const SHOTS_TO_BURST = 3;
 const SHOULDER_OFFSET = .19;
 const HIP_OFFSET = .12;
+const TOSS_LIFETIME = .65;
 
 interface Bounds { left: number; right: number; bottom: number; top: number }
 
@@ -57,6 +59,10 @@ export class Ragdoll {
   private readonly downwardSpeed = {} as Record<RagdollPartName, number>;
   private groundImpactCooldown = 0;
   private idleTime: number;
+  private tossVelocity?: { x: number; y: number };
+  private previousTossAge = 0;
+
+  get expired(): boolean { return this.hitAge >= (this.tossVelocity ? TOSS_LIFETIME : 8); }
 
   constructor(private readonly world: World, readonly spec: RagdollSpec) {
     this.idleTime = spec.siteId * .83 + spec.memberIndex * 1.17;
@@ -160,6 +166,11 @@ export class Ragdoll {
   }
 
   beforeStep(dt: number): void {
+    if (this.tossVelocity) {
+      this.previousTossAge = this.hitAge;
+      this.hitAge += dt;
+      return;
+    }
     this.capturePoses();
     this.debrisBoundsDirty = true;
     if (this.hit) {
@@ -182,7 +193,21 @@ export class Ragdoll {
     return part && this.hasPart(part) ? part : undefined;
   }
 
-  hasPart(part: RagdollPartName): boolean { return !this.burstParts.has(part); }
+  hasPart(part: RagdollPartName): boolean { return !this.tossVelocity && !this.burstParts.has(part); }
+
+  toss(velocity: { vx: number; vy: number }): boolean {
+    if (this.tossVelocity) return false;
+    this.capturePoses();
+    this.hit = true;
+    this.hitAge = this.previousTossAge = 0;
+    this.tossVelocity = {
+      x: Math.sign(velocity.vx) * Math.min(7, Math.abs(velocity.vx) * .28),
+      y: Math.min(4.5, Math.max(2.8, 3.4 + velocity.vy * .12)),
+    };
+    this.partImpacts.length = 0;
+    for (const body of Object.values(this.bodies)) body.setEnabled(false);
+    return true;
+  }
 
   wake(): void { this.activateDynamics(); }
 
@@ -312,6 +337,7 @@ export class Ragdoll {
 
   /** Checks the poses captured by beforeStep, before Rapier moves the bodies. */
   debrisContact(fromX: number, fromY: number, toX: number, toY: number, radius: number): RagdollPartName | null {
+    if (this.tossVelocity) return null;
     if (this.debrisBoundsDirty) this.updateDebrisBounds();
     const { left, right, bottom, top } = this.debrisBounds;
     if (Math.max(fromX, toX) + radius < left || Math.min(fromX, toX) - radius > right ||
@@ -345,7 +371,7 @@ export class Ragdoll {
   /** Detect the strongest downward part contact, including the first slam. */
   groundImpact(surface: { hasRoad(x: number): boolean; height(x: number): number }):
     Omit<RagdollGroundEvent, 'serial' | 'age'> | null {
-    if (!this.hit || this.groundImpactCooldown > 0) return null;
+    if (!this.hit || this.tossVelocity || this.groundImpactCooldown > 0) return null;
     let strongest: { x: number; y: number; speed: number } | null = null;
     for (const name of RAGDOLL_PARTS) {
       if (!this.hasPart(name)) continue;
@@ -370,6 +396,17 @@ export class Ragdoll {
 
   snapshot(alpha: number): RagdollSnapshot {
     const parts = {} as Record<RagdollPartName, BodyPose>;
+    if (this.tossVelocity) {
+      const age = Math.min(TOSS_LIFETIME, this.previousTossAge + (this.hitAge - this.previousTossAge) * alpha);
+      const dx = this.tossVelocity.x * age;
+      const dy = this.tossVelocity.y * age - 6 * age ** 2;
+      for (const name of RAGDOLL_PARTS) {
+        const pose = this.previous[name];
+        parts[name] = { x: pose.x + dx, y: pose.y + dy, angle: pose.angle };
+      }
+      return { id: this.spec.id, outfit: this.spec.outfit, hit: true, hitAge: age,
+        opacity: Math.min(1, (TOSS_LIFETIME - age) / .4), parts, burstParts: [...this.burstParts], partImpacts: [] };
+    }
     for (const name of RAGDOLL_PARTS) {
       const before = this.previous[name];
       const body = this.bodies[name];

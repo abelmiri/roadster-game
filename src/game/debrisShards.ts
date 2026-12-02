@@ -16,16 +16,21 @@ export class DebrisShards {
   private cursor = 0;
   private live = 0;
 
-  spawn(event: BreakEvent, lowGraphics = false): void {
-    const count = breakFragmentCount(event, lowGraphics);
-    const shardsPerBreak = lowGraphics ? 3 : SHARDS_PER_BREAK;
-    for (let index = 0; index < Math.min(shardsPerBreak, count); index++) {
+  spawn(event: BreakEvent): void {
+    const count = breakFragmentCount(event);
+    for (let index = 0; index < Math.min(SHARDS_PER_BREAK, count); index++) {
       const shard = this.shards[this.cursor];
       this.cursor = (this.cursor + 1) % CAPACITY;
       if (shard.age >= shard.life) this.live++;
       const seed = launchBreakFragment(shard, event, index, count);
       shard.radius = .10 + hash(seed + 10) * .07;
     }
+  }
+
+  clear(): void {
+    for (const shard of this.shards) shard.life = 0;
+    this.live = 0;
+    this.cursor = 0;
   }
 
   step(dt: number, road: TrackGenerator, actors: ReadonlyMap<number, Ragdoll>, onHit: (actor: Ragdoll) => void): void {

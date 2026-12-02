@@ -11,6 +11,7 @@ const stubs = {
   import {VehicleDamage} from ${JSON.stringify(path.resolve('src/game/damage.ts'))};
   export async function initializePhysics(){return GamePhysics}
   export class GamePhysics {
+    fixedStep=1/120;
     weapon=new VehicleWeapon();
     damage=new VehicleDamage();
     constructor(x,loadout){globalThis.physicsVehicle=loadout?.vehicle??'roadster';this.weapon=new VehicleWeapon('machine-gun',loadout?.upgrades);this.damage=new VehicleDamage(loadout?.carUpgrades?.armor??0);if(loadout)this.weapon.equip(loadout.id,loadout.xp);Object.assign(globalThis.snapshot,{distance:0,health:this.damage.health,hullHealth:100,maxHealth:this.damage.maxHealth,armorMask:this.damage.armorMask,carUpgrades:loadout?.carUpgrades??{},impactSerial:0,invincibilityRemaining:0,crashed:false,wrecked:false,loopCompletions:0,obstaclesDestroyed:0,policeDestroyed:0,flipsCompleted:0,flipCoins:0,runXp:0,boxCoins:0,boxXp:0,boxRewardSerial:0,boxRewardEvents:[],shieldRemaining:0,unlimitedBoostRemaining:0,missionStats:undefined,weapon:this.weapon.snapshot()});globalThis.dead=false}
@@ -21,16 +22,16 @@ const stubs = {
     get hazardStates(){return []} get chunks(){return new Map()} get distance(){return globalThis.snapshot.distance}
     get crashed(){return globalThis.dead} snapshot(alpha){globalThis.lastAlpha=alpha;globalThis.snapshot.weapon=this.weapon.snapshot();return globalThis.snapshot} dispose(){}
     selectVehicle(id){globalThis.physicsVehicle=id}
-    setLowGraphics(enabled){globalThis.lowGraphicsPhysics=enabled}
+    setLowGraphics(enabled){globalThis.lowGraphicsPhysics=enabled;this.fixedStep=enabled?1/60:1/120}
     equipWeapon(id,xp){return this.weapon.equip(id,xp)} weaponAmmo(id){return this.weapon.ammoFor(id)}
     upgradeWeapon(id,level){this.weapon.setUpgradeLevel(id,level)}
     upgradeCar(upgrades){const s=globalThis.snapshot;this.damage.upgradeArmor(upgrades.armor??0);Object.assign(s,{carUpgrades:upgrades,health:this.damage.health,hullHealth:this.damage.hullHealth,maxHealth:this.damage.maxHealth,armorMask:this.damage.armorMask})}
     step(controls){globalThis.steps++;globalThis.lastControls=controls;const s=globalThis.snapshot;
-      this.weapon.step(1/120,controls,{...s.car,vx:14,vy:0},[],()=>{});
+      this.weapon.step(this.fixedStep,controls,{...s.car,vx:14,vy:0},[],()=>{});
       if(globalThis.explosionNext){globalThis.explosionNext=false;this.weapon.destroySerial++}
       if(globalThis.ragdollHitNext){globalThis.ragdollHitNext=false;this.ragdollHitSerial++}
       if(globalThis.impactNext){globalThis.impactNext=false;this.damage.armorMask=s.armorMask??0;this.damage.hullHealth=s.health-(this.damage.health-this.damage.hullHealth);this.damage.invincibilityRemaining=0;this.damage.hit();Object.assign(s,{health:this.damage.health,hullHealth:this.damage.hullHealth,armorMask:this.damage.armorMask});s.impactSerial++;s.invincibilityRemaining=1.5;if(s.health===0)globalThis.dead=s.crashed=s.wrecked=true}
-      else s.invincibilityRemaining=Math.max(0,s.invincibilityRemaining-1/120);
+      else s.invincibilityRemaining=Math.max(0,s.invincibilityRemaining-this.fixedStep);
     }
   }`,
   visuals: `export class GameVisuals {setVehicle(id){globalThis.vehicle=id} setPaint(id){globalThis.paint=id} setMap(){} setLowGraphics(enabled){globalThis.lowGraphicsVisuals=enabled} resetCameraForRun(){} render(s,p,dt,running,frozen,wallDelta){globalThis.renderCount=(globalThis.renderCount??0)+1;globalThis.lastRender={dt,running,frozen,wallDelta,health:s.health}}}`,
@@ -493,11 +494,11 @@ test('FPS counter exists only in development and samples actual frame timing twi
   assert.equal(counter.textContent, '40 FPS', 'ignores a suspended tab interval');
 });
 
-test('Low Graphics persists, caps rendering at 45 FPS, and keeps the fixed driving timestep', async () => {
+test('Low Graphics persists, renders at 60 FPS, and runs physics at 60 Hz', async () => {
   const p = await page('fa-IR');
   const toggle = p.ids.get('low-graphics-button');
   assert.equal(toggle.getAttribute('aria-label'), 'گرافیک پایین');
-  assert.equal(toggle.title, 'گرافیک پایین (۴۵ فریم بر ثانیه)');
+  assert.equal(toggle.title, 'گرافیک پایین (۶۰ فریم بر ثانیه)');
   assert.equal(toggle.getAttribute('aria-pressed'), 'false');
   await p.click('low-graphics-button');
   assert.equal(toggle.getAttribute('aria-pressed'), 'true');
@@ -505,22 +506,38 @@ test('Low Graphics persists, caps rendering at 45 FPS, and keeps the fixed drivi
   assert.equal(p.context.lowGraphicsVisuals, true);
 
   const reloaded = await page('en-US', Object.fromEntries(p.storage));
+  const shell = reloaded.ids.get('game-shell');
   assert.equal(reloaded.ids.get('low-graphics-button').getAttribute('aria-pressed'), 'true');
   assert.equal(reloaded.context.lowGraphicsPhysics, true);
-  assert.equal(reloaded.context.lowGraphicsVisuals, true);
-  await reloaded.click('primary-button');
+  assert.ok(shell.classList.contains('has-flat-background'));
+  assert.equal(reloaded.context.lowGraphicsVisuals, undefined);
+  reloaded.advance(0);
+  assert.equal(reloaded.context.renderCount, undefined);
 
-  for (const [start, refreshRate, expected] of [[0, 60, 45], [1000, 120, 45], [2000, 120, 60]]) {
-    if (expected === 60) await reloaded.click('low-graphics-button');
+  await reloaded.click('primary-button');
+  reloaded.advance(0);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(reloaded.context.lowGraphicsVisuals, true);
+
+  for (const [start, refreshRate, physicsHz] of [[0, 60, 60], [1000, 120, 60], [2000, 144, 60], [3000, 120, 120]]) {
+    if (physicsHz === 120) await reloaded.click('low-graphics-button');
     reloaded.advance(start);
     const renderCount = reloaded.context.renderCount;
     const steps = reloaded.context.steps;
     for (let frame = 1; frame <= refreshRate; frame++) reloaded.advance(start + frame * 1000 / refreshRate);
-    assert.equal(reloaded.context.renderCount - renderCount, expected);
-    assert.ok(Math.abs(reloaded.context.steps - steps - 120) <= 1);
+    assert.equal(reloaded.context.renderCount - renderCount, 60);
+    assert.ok(Math.abs(reloaded.context.steps - steps - physicsHz) <= 1);
+    assert.ok(!shell.classList.contains('has-flat-background'));
   }
   assert.equal(reloaded.context.lowGraphicsPhysics, false);
   assert.equal(reloaded.context.lowGraphicsVisuals, false);
+
+  await reloaded.click('low-graphics-button');
+  await reloaded.click('pause-button');
+  const renderCount = reloaded.context.renderCount;
+  reloaded.advance(4100);
+  assert.ok(shell.classList.contains('has-flat-background'));
+  assert.equal(reloaded.context.renderCount, renderCount);
 });
 
 test('health HUD localizes; an impact freezes physics for 500 ms, plays once, then shows protection', async () => {

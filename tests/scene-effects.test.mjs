@@ -188,13 +188,20 @@ test('fragment storage stays bounded under repeated destruction and fully expire
   } finally { debris.dispose(); }
 });
 
-test('Low Graphics draws one third of the usual fragments for a break', () => {
+test('Low Graphics clears existing fragments and skips every kind of break', () => {
   const debris = new ObstacleDebris();
   try {
-    debris.update([event(1, 'pulse')], 1, 0, false, undefined, true);
-    assert.equal(debris.activeCount, 6);
-    debris.update([event(2, 'pulse')], 2, 0, false);
-    assert.equal(debris.activeCount, 24);
+    const kinds = ['barrier', 'pulse', 'drone', 'police'];
+    const normal = kinds.map((kind, index) => event(index + 1, kind));
+    const low = kinds.map((kind, index) => ({ ...event(index + 5, kind), source: 'weapon' }));
+    debris.update(normal, 4, 0, false);
+    assert.ok(debris.activeCount >= 74);
+    debris.update(low, 8, 0, false, undefined, true);
+    assert.equal(debris.activeCount, 0);
+    debris.update([...low, { ...event(9, 'drone'), effectOnly: true }], 9, 0, false);
+    assert.equal(debris.activeCount, 0);
+    debris.update([event(10, 'pulse')], 10, 0, false);
+    assert.equal(debris.activeCount, 18);
   } finally { debris.dispose(); }
 });
 

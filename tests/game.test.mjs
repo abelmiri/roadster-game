@@ -28,6 +28,7 @@ let loopGeometry;
 let sprungBodyPose;
 let ragdollsBetween;
 let Ragdoll;
+let CHUNK_LENGTH;
 
 before(async () => {
   const outdir = path.resolve('node_modules/.cache/roadster-tests');
@@ -42,7 +43,7 @@ before(async () => {
   });
   await RAPIER.init();
   ({ GamePhysics, FIXED_STEP, START_SPEED, cruiseSpeedForDistance } = await import(pathToFileURL(path.join(outdir, 'physics.mjs')).href));
-  ({ TrackGenerator, roadHeight, roadSlope, loopsBetween, loopGeometry, rampsBetween, RAMP_UNLOCK_DISTANCE,
+  ({ TrackGenerator, CHUNK_LENGTH, roadHeight, roadSlope, loopsBetween, loopGeometry, rampsBetween, RAMP_UNLOCK_DISTANCE,
     RAMP_MIN_SPACING, RAMP_MAX_SPACING, RAMP_APPROACH, RAMP_LANDING, ragdollsBetween } = await import(pathToFileURL(path.join(outdir, 'track.mjs')).href));
   ({ CAR_WHEEL_RADIUS, CAR_WHEEL_OFFSET, CAR_AXLE_Y, CAR_BODY_CLEARANCE, CAR_ARCH_RADIUS, sprungBodyPose } =
     await import(pathToFileURL(path.join(outdir, 'vehicle.mjs')).href));
@@ -182,6 +183,37 @@ test('car collision throws a jointed ragdoll without costing health', () => {
     assert.equal(game.snapshot(1).health, 100);
     assert.ok(game.snapshot(1).ragdollGroundEvents.length > 0,
       'a thrown ragdoll landing should emit a ground effect');
+  } finally { game.dispose(); }
+});
+
+test('Low Graphics car collision tosses and fades the mannequin with its bodies disabled', () => {
+  const spec = ragdollsBetween(0, 1000)[0];
+  const game = new GamePhysics(spec.x - 12);
+  game.setLowGraphics(true);
+  try {
+    const advance = () => {
+      for (const chunk of game.chunks.values()) for (const hazard of chunk.hazards) hazard.collider.setEnabled(false);
+      game.step(idle);
+    };
+    let actor;
+    for (let tick = 0; tick < 125 && !game.crashed; tick++) {
+      advance();
+      actor = game.ragdolls.get(spec.id);
+      if (actor?.hit) break;
+    }
+    assert.ok(actor?.hit);
+    assert.ok(Object.values(actor.bodies).every(body => !body.isEnabled()));
+    assert.equal(game.snapshot(1).missionStats.ragdollsRammed, 1);
+    const initial = actor.snapshot(1);
+    for (let tick = 0; tick < 21; tick++) advance();
+    const moving = actor.snapshot(1);
+    assert.ok(moving.parts.torso.x > initial.parts.torso.x);
+    assert.ok(moving.parts.torso.y > initial.parts.torso.y);
+    assert.ok(moving.opacity > 0 && moving.opacity < 1);
+    assert.deepEqual(moving.partImpacts, []);
+    assert.deepEqual(game.snapshot(1).ragdollGroundEvents, []);
+    for (let tick = 0; tick < 30; tick++) advance();
+    assert.equal(game.ragdolls.has(spec.id), false);
   } finally { game.dispose(); }
 });
 
@@ -1844,7 +1876,7 @@ test('camera streaming covers both edges of a wide airborne view and contracts a
   } finally { game.dispose(); }
 });
 
-test('Low Graphics simplifies object physics and reduces colliding shards per break', () => {
+test('Low Graphics uses a 60 Hz simulation step and simplifies object physics in solo play', () => {
   const game = new GamePhysics();
   try {
     const box = Array.from({ length: 60 }, (_, i) => game.generator.chunk(i + 11))
@@ -1856,19 +1888,89 @@ test('Low Graphics simplifies object physics and reduces colliding shards per br
     const readBox = () => game.randomBoxStates.find(active => active.id === box.id);
     assert.notEqual(readBox().y, box.y);
 
-    game.setLowGraphics(true);
-    assert.ok(game.world.numSolverIterations < standardSolverIterations);
-    assert.equal(game.world.timestep, Math.fround(FIXED_STEP));
-    assert.equal(readBox().y, box.y);
-    const impact = { hazardId: 'barrier', kind: 'barrier', x: box.x, y: box.y, speed: 20, source: 'ram' };
-    game.addBreakEvent(impact);
-    assert.equal(game.debrisShards.live, 3);
-
-    game.setLowGraphics(false);
+    game.setLowGraphics(true, { simplifyObjects: false });
+    assert.equal(game.fixedStep, 1 / 60);
     assert.equal(game.world.numSolverIterations, standardSolverIterations);
     assert.notEqual(readBox().y, box.y);
-    game.addBreakEvent(impact);
-    assert.equal(game.debrisShards.live, 13);
+
+    game.setLowGraphics(true);
+    assert.ok(game.world.numSolverIterations < standardSolverIterations);
+    assert.equal(game.world.timestep, Math.fround(1 / 60));
+    assert.equal(readBox().y, box.y);
+
+    game.setLowGraphics(false);
+    assert.equal(game.fixedStep, FIXED_STEP);
+    assert.equal(game.world.timestep, Math.fround(FIXED_STEP));
+    assert.equal(game.world.numSolverIterations, standardSolverIterations);
+    assert.notEqual(readBox().y, box.y);
+  } finally { game.dispose(); }
+});
+
+test('Low Graphics replaces every hazard break with an explosion and clears colliding shards', () => {
+  for (const kind of ['barrier', 'pulse', 'drone']) {
+    const track = new TrackGenerator();
+    const spec = Array.from({ length: 20 }, (_, i) => track.chunk(i + 2).hazards)
+      .flat().find(hazard => hazard.kind === kind);
+    const chunkIndex = Math.floor(spec.x / CHUNK_LENGTH);
+    const game = new GamePhysics(spec.x - 4);
+    try {
+      game.addBreakEvent({ hazardId: 'previous', kind, x: -100, y: 1, speed: 20, source: 'ram' });
+      assert.equal(game.debrisShards.live, 10);
+      game.setLowGraphics(true, { simplifyObjects: false });
+      assert.equal(game.debrisShards.live, 0);
+      const hazard = game.chunks.get(chunkIndex).hazards.find(item => item.spec.id === spec.id);
+      game.breakHazard(hazard, 'ram', 20);
+      const state = game.snapshot(1);
+      const recorded = state.breakEvents.at(-1);
+      assert.equal(recorded.kind, kind);
+      assert.equal(recorded.effectOnly, true);
+      assert.equal(hazard.collider.isEnabled(), false);
+      assert.equal(game.debrisShards.live, 0);
+      assert.ok(state.weapon.effects.some(effect => effect.destroyed && effect.x === recorded.x && effect.y === recorded.y));
+      game.step(idle);
+      assert.equal(game.breakEvents.at(-1).age, 1 / 60);
+    } finally { game.dispose(); }
+
+    const shootingGame = new GamePhysics(spec.x - 4, { id: 'laser-gun', xp: 3800 });
+    try {
+      shootingGame.setLowGraphics(true);
+      const hazard = shootingGame.chunks.get(chunkIndex).hazards.find(item => item.spec.id === spec.id);
+      // Keep the stationary test target clear of the road so it cannot intercept the beam.
+      hazard.y = Math.max(roadHeight(hazard.x), roadHeight(hazard.x - 5)) + 4;
+      shootingGame.car.setTranslation({ x: hazard.x - 5, y: hazard.y - .85 }, true);
+      shootingGame.car.setRotation(0, true);
+      shootingGame.car.setLinvel({ x: 0, y: 0 }, true);
+      for (let tick = 0; tick < 240 && hazard.health > 0; tick++) {
+        shootingGame.updateWeapon({ ...idle, fire: true, aim: 1 });
+      }
+      const state = shootingGame.snapshot(1);
+      assert.equal(hazard.health, 0, kind);
+      assert.equal(state.breakEvents.at(-1).source, 'weapon');
+      assert.equal(state.breakEvents.at(-1).effectOnly, true);
+      assert.equal(shootingGame.debrisShards.live, 0);
+      assert.ok(state.weapon.effects.some(effect => effect.destroyed && effect.x === hazard.x && effect.y === hazard.y));
+    } finally { shootingGame.dispose(); }
+  }
+});
+
+test('Low Graphics destroys the patrol with an explosion and no separated wreck parts', () => {
+  const game = new GamePhysics(20);
+  game.setLowGraphics(true);
+  game.pursuit.gap = 13;
+  game.pursuit.idleSeconds = 20;
+  game.pursuit.visibility = 1;
+  try {
+    for (let tick = 0; tick < 240 && !game.crashed && !game.pursuit.disabled; tick++) {
+      for (const box of game.randomBoxStates) game.boxRewards.opened.add(box.id);
+      game.step({ ...idle, suction: true, fire: true, aim: -1 });
+    }
+    const state = game.snapshot(1);
+    assert.equal(state.policeDestroyed, 1);
+    assert.equal(state.policeWreck, null);
+    assert.equal(state.breakEvents.at(-1).kind, 'police');
+    assert.equal(state.breakEvents.at(-1).effectOnly, true);
+    assert.equal(game.debrisShards.live, 0);
+    assert.ok(state.weapon.effects.some(effect => effect.destroyed));
   } finally { game.dispose(); }
 });
 

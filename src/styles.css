@@ -36,6 +36,26 @@ button {
 .icon-button.low-graphics-button[aria-pressed=true]{border-color:#a6f4df;background:#a6f4df;color:#142c3b}
 .is-low-graphics :is(.overlay,.touch-button,.icon-button,.language-button,.mobile-settings-backdrop),
 .is-low-graphics #mobile-settings-button{backdrop-filter:none;-webkit-backdrop-filter:none}
+.game-shell.has-flat-background{background:#15263a}
+.game-shell.has-flat-background :is(.scene,.vignette,.intro-grid,.fps-counter){display:none}
+.game-shell.has-flat-background .overlay{background:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+.game-shell.is-low-graphics.has-flat-background > #overlay{
+  --menu-image-shade:linear-gradient(to right,#0d1c2ee8 0%,#0d1c2ebd 43%,#0d1c2e38 100%);
+  background:var(--menu-image-shade),url('./assets/low-graphics-menu.webp') right center/cover no-repeat #15263a;
+}
+html[lang=fa] .game-shell.is-low-graphics.has-flat-background > #overlay{
+  --menu-image-shade:linear-gradient(to left,#0d1c2ee8 0%,#0d1c2ebd 43%,#0d1c2e38 100%);
+}
+@media (max-width:900px),(pointer:coarse) and (orientation:landscape){
+  html[lang] .game-shell.is-low-graphics.has-flat-background > #overlay{
+    --menu-image-shade:linear-gradient(180deg,#0d1c2e8c,#0d1c2ebd 40%,#0d1c2e73);
+  }
+}
+.game-shell.has-flat-background > :is(.lan-hud,.lan-race-notice,.distance-rewards,.district-tag,.pursuit-glow,.impact-flash,
+  .challenge-hint,.xp-toast,.coin-toast,.box-toast,.mission-toast,.mission-tracker,.powerup-status,.weapon-panel,.bottom-hud,.keyboard-guide),
+.game-shell.has-flat-background .hud > :is(.hud-stat,.hud-divider),
+.game-shell.has-flat-background .hud > :is(#pause-button:disabled,#mobile-settings-button[hidden]),
+.game-shell.has-flat-background:not(.is-editing-touch) > .touch-controls{display:none}
 .pause-button:disabled{pointer-events:none}
 .is-paused .pause-bars{display:none}
 .is-paused .resume-triangle{display:block}
