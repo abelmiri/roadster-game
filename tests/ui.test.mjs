@@ -493,10 +493,11 @@ test('FPS counter exists only in development and samples actual frame timing twi
   assert.equal(counter.textContent, '40 FPS', 'ignores a suspended tab interval');
 });
 
-test('Low Graphics persists, caps rendering at 30 FPS, and keeps the fixed driving timestep', async () => {
+test('Low Graphics persists, caps rendering at 45 FPS, and keeps the fixed driving timestep', async () => {
   const p = await page('fa-IR');
   const toggle = p.ids.get('low-graphics-button');
   assert.equal(toggle.getAttribute('aria-label'), 'گرافیک پایین');
+  assert.equal(toggle.title, 'گرافیک پایین (۴۵ فریم بر ثانیه)');
   assert.equal(toggle.getAttribute('aria-pressed'), 'false');
   await p.click('low-graphics-button');
   assert.equal(toggle.getAttribute('aria-pressed'), 'true');
@@ -509,12 +510,12 @@ test('Low Graphics persists, caps rendering at 30 FPS, and keeps the fixed drivi
   assert.equal(reloaded.context.lowGraphicsVisuals, true);
   await reloaded.click('primary-button');
 
-  for (const [start, expected] of [[0, 30], [1000, 60]]) {
-    if (start) await reloaded.click('low-graphics-button');
+  for (const [start, refreshRate, expected] of [[0, 60, 45], [1000, 120, 45], [2000, 120, 60]]) {
+    if (expected === 60) await reloaded.click('low-graphics-button');
     reloaded.advance(start);
     const renderCount = reloaded.context.renderCount;
     const steps = reloaded.context.steps;
-    for (let frame = 1; frame <= 120; frame++) reloaded.advance(start + frame * 1000 / 120);
+    for (let frame = 1; frame <= refreshRate; frame++) reloaded.advance(start + frame * 1000 / refreshRate);
     assert.equal(reloaded.context.renderCount - renderCount, expected);
     assert.ok(Math.abs(reloaded.context.steps - steps - 120) <= 1);
   }

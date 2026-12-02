@@ -1013,10 +1013,11 @@ export class GameVisuals {
     this.resizePending = false;
     const width = this.host.clientWidth || window.innerWidth;
     const height = this.host.clientHeight || window.innerHeight;
-    const pixelBudget = this.lowGraphics ? 550_000 : (this.mobileGpu ? [1_200_000, 900_000, 700_000] :
-      [2_400_000, 1_600_000, 1_100_000])[this.qualityLevel];
-    const ratioLimit = this.lowGraphics ? .75 : this.mobileGpu ? 1.25 : 1.5;
-    const pixelRatio = Math.max(this.lowGraphics ? .35 : .5,
+    const qualityLevel = this.lowGraphics ? 0 : this.qualityLevel;
+    const pixelBudget = (this.mobileGpu ? [1_200_000, 900_000, 700_000] :
+      [2_400_000, 1_600_000, 1_100_000])[qualityLevel];
+    const ratioLimit = this.mobileGpu ? 1.25 : 1.5;
+    const pixelRatio = Math.max(.5,
       Math.min(window.devicePixelRatio || 1, ratioLimit, Math.sqrt(pixelBudget / (width * height))));
     if (width !== this.renderWidth || height !== this.renderHeight || pixelRatio !== this.renderer.getPixelRatio()) {
       this.renderWidth = width;

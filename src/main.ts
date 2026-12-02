@@ -1907,7 +1907,7 @@ function frame(now: number): void {
   // Simulation still uses its fixed 120 Hz physics step for stable handling.
   const mode = race ? (lan.room?.phase === 'results' ? 'menu' : 'play')
     : status === 'running' && mobileSettingsDialog.hidden ? 'play' : status === 'crashed' ? 'crash' : 'menu';
-  const fps = mode === 'menu' ? 15 : lowGraphics || mode === 'crash' ? 30 : 60;
+  const fps = mode === 'menu' ? 15 : lowGraphics ? 45 : mode === 'crash' ? 30 : 60;
   const interval = 1000 / fps;
   if (mode !== lastFrameMode) { nextFrameAt = now; lastFrameMode = mode; }
   if (document.hidden || now + 0.5 < nextFrameAt) {
