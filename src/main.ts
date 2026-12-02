@@ -24,7 +24,7 @@ import { carUpgradeNames, gameShellMarkup } from './ui/gameShell';
 import { SHOP_STATES, shopStateIcon, type ShopState } from './shopState';
 import { ApiError, GameSync, clearSession, getTelegram, health, linkTelegram, logout, passkey, unlinkTelegram } from './backend';
 import { LanLobby } from './lan/lobby';
-import type { LanRoom } from './lan/protocol';
+import type { DriveState, LanRoom } from './lan/protocol';
 import './styles.css';
 import './hud.css';
 import './touchLayout.css';
@@ -41,10 +41,12 @@ type GameStatus = 'loading' | 'ready' | 'running' | 'paused' | 'crashed' | 'erro
 
 interface LanRace {
   physics: GamePhysics;
+  roomCode: string;
   round: number;
   accumulator: number;
   district: number;
   soloAim: AimDirection;
+  visibleRivals: Set<number>;
 }
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -1031,7 +1033,7 @@ function changeLanRoom(room: LanRoom | null): void {
     clearHeld();
     jumpQueued = false;
     setRoadGravity(selectedMap === 'moon' ? MOON_GRAVITY : EARTH_GRAVITY);
-    visuals?.updateRivals([], 0, 0);
+    visuals?.updateRivals([]);
     visuals?.setMap(selectedMap);
     visuals?.setVehicle(player.selectedVehicle);
     visuals?.setPaint(player.selectedPaint);
@@ -1042,13 +1044,20 @@ function changeLanRoom(room: LanRoom | null): void {
     updateHud(physics.snapshot(1));
     return;
   }
-  if (room.phase === 'results' || race?.round === room.round) return;
+  if (room.phase === 'results') return;
+  if (race?.roomCode === room.code && race.round === room.round) {
+    if (room.phase === 'racing') lan.seedRivals(lanDriveState(race.physics.snapshot(0)));
+    return;
+  }
+  race?.physics.dispose();
+  visuals?.updateRivals([]);
   clearHeld();
   jumpQueued = false;
   setRoadGravity(EARTH_GRAVITY);
   const game = new Physics(7, undefined, box => hash(box.phase + room.round));
   game.setLowGraphics(lowGraphics, { simplifyObjects: false });
-  race = { physics: game, round: room.round, accumulator: 0, district: 0, soloAim: aimDirection };
+  race = { physics: game, roomCode: room.code, round: room.round, accumulator: 0, district: 0,
+    soloAim: race?.soloAim ?? aimDirection, visibleRivals: new Set() };
   aimDirection = 1;
   visuals?.setMap('earth');
   visuals?.setVehicle('roadster');
@@ -1062,7 +1071,9 @@ function changeLanRoom(room: LanRoom | null): void {
   crashMenuToggle.hidden = true;
   lastFrame = performance.now();
   updatePauseButton();
-  updateHud(race.physics.snapshot(1));
+  const initial = game.snapshot(1);
+  if (room.phase === 'racing') lan.seedRivals(lanDriveState(initial));
+  updateHud(initial);
 }
 
 async function start(): Promise<void> {
@@ -1970,6 +1981,13 @@ function drivingControls(): Controls {
   };
 }
 
+function lanDriveState(snapshot: GameSnapshot): DriveState {
+  return {
+    car: sprungBodyPose(snapshot.car, snapshot.suspensionOffset, snapshot.suspensionPitch),
+    wheels: snapshot.wheels, distance: snapshot.distance, crashed: snapshot.crashed,
+  };
+}
+
 function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: number): void {
   const game = active.physics;
   const step = game.fixedStep;
@@ -1991,24 +2009,25 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
     }
   }
   const snapshot = game.snapshot(racing ? active.accumulator / step : room.phase === 'results' ? 1 : 0);
-  const drive = {
-    car: sprungBodyPose(snapshot.car, snapshot.suspensionOffset, snapshot.suspensionPitch),
-    wheels: snapshot.wheels, distance: snapshot.distance, crashed: snapshot.crashed,
-  };
+  const drive = lanDriveState(snapshot);
   lan.drive(drive, now);
   lan.updateClock(now, snapshot.crashed);
   if (visuals && showGameScene()) {
-    const spectatedPlayer = snapshot.crashed ? lan.spectatorTarget() : undefined;
-    const viewDistance = spectatedPlayer?.drive?.distance ?? snapshot.distance;
+    const target = snapshot.crashed ? lan.spectatorTarget() : undefined;
+    const spectatedPlayer = target && lan.renderRival(target, now);
+    const viewX = spectatedPlayer?.drive?.car.x ?? drive.car.x;
     const distanceFromView = (member: LanRoom['players'][number]): number =>
-      Math.abs((member.drive?.distance ?? -10000) - viewDistance);
-    const nearby = room.players.filter(member => member.id !== lan.id && member.id !== spectatedPlayer?.id &&
-      (room.phase === 'countdown' || distanceFromView(member) < 180))
+      Math.abs((member.drive?.car.x ?? viewX) - viewX);
+    const nearby = room.players.filter(member => member.connected && member.id !== lan.id &&
+      member.id !== spectatedPlayer?.id && (active.visibleRivals.has(member.id) || distanceFromView(member) < 180))
+      .map(member => room.phase === 'countdown' ? { ...member, drive } : lan.renderRival(member, now))
+      .filter(member => member.drive && distanceFromView(member) < 180)
       .sort((a, b) => distanceFromView(a) - distanceFromView(b))
       .slice(0, spectatedPlayer ? 15 : 16);
     if (spectatedPlayer) nearby.unshift(spectatedPlayer);
-    const rivals = room.phase === 'countdown' ? nearby.map(member => ({ ...member, drive })) : nearby;
-    visuals.updateRivals(rivals, lan.id, delta);
+    active.visibleRivals.clear();
+    for (const member of nearby) active.visibleRivals.add(member.id);
+    visuals.updateRivals(nearby);
     visuals.render(snapshot, game, racing ? delta : 0, racing, false, delta, 0, spectatedPlayer);
   }
   audio.update(snapshot, racing && !snapshot.crashed);

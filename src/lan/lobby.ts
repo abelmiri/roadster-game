@@ -2,6 +2,7 @@ import { API_URL } from '../backend';
 import { carPaintPalette } from '../game/carPaint';
 import { formatNumber, getLanguage, t, type MessageKey } from '../i18n';
 import type { ClientMessage, DriveState, LanRoom, OnlinePlayer, RoomPlayer, ServerMessage } from './protocol';
+import { DRIVE_INTERVAL_MS, RemoteDrive } from './remoteDrive';
 
 const notices: Record<string, MessageKey> = {
   invitation_sent: 'onlineInviteSent', invitation_declined: 'onlineInviteDeclined',
@@ -23,6 +24,7 @@ export class LanLobby {
   private receivedAt = 0;
   private lastDriveAt = -Infinity;
   private sentCrash = false;
+  private readonly remoteDrives = new Map<number, RemoteDrive>();
   id = 0;
   room: LanRoom | null = null;
 
@@ -115,6 +117,12 @@ export class LanLobby {
       const player = this.room.players.find(item => item.id === data.id);
       if (!player) return;
       player.drive = data.drive;
+      if (player.id !== this.id && player.connected) {
+        const now = performance.now();
+        const motion = this.remoteDrives.get(player.id);
+        if (motion) motion.push(data.drive, now);
+        else this.remoteDrives.set(player.id, new RemoteDrive(data.drive, now));
+      }
       if (this.isOpen || !this.hud.hidden) this.renderPlayers('lan-standing', this.hudPlayers(this.room.players), true);
       return;
     }
@@ -170,7 +178,7 @@ export class LanLobby {
   }
 
   drive(state: DriveState, now: number): void {
-    if (this.room?.phase !== 'racing' || this.sentCrash || (!state.crashed && now - this.lastDriveAt < 50)) return;
+    if (this.room?.phase !== 'racing' || this.sentCrash || (!state.crashed && now - this.lastDriveAt < DRIVE_INTERVAL_MS)) return;
     if (this.send({ type: 'drive', round: this.room.round, ...state })) {
       this.lastDriveAt = now;
       this.sentCrash = state.crashed;
@@ -202,9 +210,24 @@ export class LanLobby {
     const previous = this.room;
     this.room = room;
     this.receivedAt = performance.now();
-    if (room?.round !== previous?.round || room?.phase === 'lobby') {
+    if (room?.code !== previous?.code || room?.round !== previous?.round || room?.phase === 'lobby') {
       this.lastDriveAt = -Infinity;
       this.sentCrash = false;
+      this.remoteDrives.clear();
+    }
+    if (room?.phase === 'racing' || room?.phase === 'results') {
+      const activeIds = new Set<number>();
+      for (const player of room.players) {
+        if (!player.connected || player.id === this.id) continue;
+        activeIds.add(player.id);
+        if (player.drive && !this.remoteDrives.has(player.id)) {
+          this.remoteDrives.set(player.id, new RemoteDrive(player.drive, this.receivedAt));
+        }
+        if (room.phase === 'results') this.remoteDrives.get(player.id)?.stop();
+      }
+      for (const id of this.remoteDrives.keys()) {
+        if (!activeIds.has(id)) this.remoteDrives.delete(id);
+      }
     }
     const onTrack = room?.phase === 'countdown' || room?.phase === 'racing';
     if (room) this.dialog.hidden = onTrack;
@@ -212,6 +235,20 @@ export class LanLobby {
     if (!onTrack) this.notice.hidden = true;
     this.onRoomChange(room);
     this.render();
+  }
+
+  seedRivals(drive: DriveState): void {
+    if (this.room?.phase !== 'racing') return;
+    for (const player of this.room.players) {
+      if (player.connected && player.id !== this.id && !this.remoteDrives.has(player.id)) {
+        this.remoteDrives.set(player.id, new RemoteDrive(drive, this.receivedAt));
+      }
+    }
+  }
+
+  renderRival(player: RoomPlayer, now: number): RoomPlayer {
+    const motion = this.remoteDrives.get(player.id);
+    return motion ? { ...player, drive: motion.sample(now) } : player;
   }
 
   private rank(players: RoomPlayer[]): RoomPlayer[] {

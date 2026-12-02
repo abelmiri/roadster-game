@@ -95,12 +95,9 @@ interface RivalCar {
   laneHeight: number;
 }
 
-function moveRival(view: THREE.Group, pose: BodyPose, z: number, laneHeight: number, fraction: number): void {
-  view.position.x = THREE.MathUtils.lerp(view.position.x, pose.x, fraction);
-  view.position.y = THREE.MathUtils.lerp(view.position.y, pose.y + laneHeight, fraction);
-  view.position.z = z;
-  const angle = pose.angle - view.rotation.z;
-  view.rotation.z += Math.atan2(Math.sin(angle), Math.cos(angle)) * fraction;
+function moveRival(view: THREE.Group, pose: BodyPose, z: number, laneHeight: number): void {
+  view.position.set(pose.x, pose.y + laneHeight, z);
+  view.rotation.z = pose.angle;
 }
 
 export class GameVisuals {
@@ -822,7 +819,7 @@ export class GameVisuals {
     this.armor.setRoofLift(model.roofLift);
   }
 
-  updateRivals(players: readonly RoomPlayer[], localId: number, delta: number): void {
+  updateRivals(players: readonly RoomPlayer[]): void {
     for (const [id, rival] of this.rivals) {
       if (players.some(player => player.id === id && player.connected)) continue;
       disposeCarBody(rival.body);
@@ -831,11 +828,9 @@ export class GameVisuals {
     }
     let lane = 0;
     for (const player of players) {
-      if (player.id === localId) continue;
       lane++;
       if (!player.connected || !player.drive) continue;
       let rival = this.rivals.get(player.id);
-      const fraction = rival ? 1 - Math.exp(-delta * 22) : 1;
       if (!rival) {
         const body = createVehicleBody('roadster');
         const paint = new CarBodyDamage(body);
@@ -847,8 +842,8 @@ export class GameVisuals {
         this.rivals.set(player.id, rival);
         this.scene.add(body, ...wheels);
       }
-      moveRival(rival.body, player.drive.car, rival.z, rival.laneHeight, fraction);
-      player.drive.wheels.forEach((pose, i) => moveRival(rival.wheels[i], pose, rival.z + .40, rival.laneHeight, fraction));
+      moveRival(rival.body, player.drive.car, rival.z, rival.laneHeight);
+      player.drive.wheels.forEach((pose, i) => moveRival(rival.wheels[i], pose, rival.z + .40, rival.laneHeight));
     }
   }
 
