@@ -132,6 +132,16 @@ test('fragment storage stays bounded under repeated destruction and fully expire
   } finally { debris.dispose(); }
 });
 
+test('Low Graphics draws one third of the usual fragments for a break', () => {
+  const debris = new ObstacleDebris();
+  try {
+    debris.update([event(1, 'pulse')], 1, 0, false, undefined, true);
+    assert.equal(debris.activeCount, 6);
+    debris.update([event(2, 'pulse')], 2, 0, false);
+    assert.equal(debris.activeCount, 24);
+  } finally { debris.dispose(); }
+});
+
 test('the four reference armor pieces detach once, fall independently, pause, and restore on restart',()=>{
   const armor=new CarArmorVisual();
   const state={car:{x:10,y:4,angle:.1},armorMask:15,wrecked:false,distance:10,impactSerial:0,speed:14,suspensionOffset:0,suspensionPitch:0};

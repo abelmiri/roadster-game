@@ -33,8 +33,8 @@ export class ObstacleDebris {
     this.mesh.count = 0;
   }
 
-  private emit(event: BreakEvent): void {
-    const count = breakFragmentCount(event);
+  private emit(event: BreakEvent, lowGraphics: boolean): void {
+    const count = breakFragmentCount(event, lowGraphics);
     for (let i = 0; i < count; i++) {
       const piece = this.fragments[this.cursor];
       this.cursor = (this.cursor + 1) % CAPACITY;
@@ -51,7 +51,7 @@ export class ObstacleDebris {
   }
 
   update(events: readonly BreakEvent[], serial: number, delta: number, running = true,
-    road?: { hasRoad(x: number): boolean }): void {
+    road?: { hasRoad(x: number): boolean }, lowGraphics = false): void {
     let changed = false;
     if (serial < this.serial) {
       for (const piece of this.fragments) piece.life = 0;
@@ -59,7 +59,7 @@ export class ObstacleDebris {
       this.cursor = 0;
       changed = true;
     }
-    for (const event of events) if (event.serial > this.serial) { this.emit(event); changed = true; }
+    for (const event of events) if (event.serial > this.serial) { this.emit(event, lowGraphics); changed = true; }
     this.serial = serial;
     const dt = running ? Math.min(Math.max(delta, 0), 0.06) : 0;
     if (!changed && (!dt || this.mesh.count === 0)) return;

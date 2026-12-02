@@ -33,6 +33,9 @@ button {
 .settings-controls{gap:10px}
 .hud{padding-left:0;gap:18px}
 .icon-button:disabled{cursor:default;opacity:.45}
+.icon-button.low-graphics-button[aria-pressed=true]{border-color:#a6f4df;background:#a6f4df;color:#142c3b}
+.is-low-graphics :is(.overlay,.touch-button,.icon-button,.language-button,.mobile-settings-backdrop),
+.is-low-graphics #mobile-settings-button{backdrop-filter:none;-webkit-backdrop-filter:none}
 .pause-button:disabled{pointer-events:none}
 .is-paused .pause-bars{display:none}
 .is-paused .resume-triangle{display:block}

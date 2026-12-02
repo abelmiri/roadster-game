@@ -1735,6 +1735,34 @@ test('camera streaming covers both edges of a wide airborne view and contracts a
   } finally { game.dispose(); }
 });
 
+test('Low Graphics simplifies object physics and reduces colliding shards per break', () => {
+  const game = new GamePhysics();
+  try {
+    const box = Array.from({ length: 60 }, (_, i) => game.generator.chunk(i + 11))
+      .flatMap(chunk => chunk.boxes).find(box => box.airborne);
+    assert.ok(box);
+    placeOnRoad(game, box.x - 1, START_SPEED);
+    game.setViewBounds(box.x - 10, box.x + 10);
+    const standardSolverIterations = game.world.numSolverIterations;
+    const readBox = () => game.randomBoxStates.find(active => active.id === box.id);
+    assert.notEqual(readBox().y, box.y);
+
+    game.setLowGraphics(true);
+    assert.ok(game.world.numSolverIterations < standardSolverIterations);
+    assert.equal(game.world.timestep, Math.fround(FIXED_STEP));
+    assert.equal(readBox().y, box.y);
+    const impact = { hazardId: 'barrier', kind: 'barrier', x: box.x, y: box.y, speed: 20, source: 'ram' };
+    game.addBreakEvent(impact);
+    assert.equal(game.debrisShards.live, 3);
+
+    game.setLowGraphics(false);
+    assert.equal(game.world.numSolverIterations, standardSolverIterations);
+    assert.notEqual(readBox().y, box.y);
+    game.addBreakEvent(impact);
+    assert.equal(game.debrisShards.live, 13);
+  } finally { game.dispose(); }
+});
+
 test('streaming exposes newly visible hazards immediately, including while paused, and preserves destroyed obstacles', () => {
   const game = new GamePhysics(2834);
   try {

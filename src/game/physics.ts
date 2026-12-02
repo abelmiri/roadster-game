@@ -149,6 +149,8 @@ export class GamePhysics {
   readonly generator = new TrackGenerator();
   readonly chunks = new Map<number, ActiveChunk>();
   readonly world: World;
+  private readonly standardSolverIterations: number;
+  private lowGraphics = false;
   readonly car: RigidBody;
   readonly wheels: [RigidBody, RigidBody];
   private readonly events: EventQueue;
@@ -249,6 +251,7 @@ export class GamePhysics {
     this.previousPoliceX = this.currentPoliceX = this.pursuit.x;
     this.world = new RAPIER.World({ x: 0, y: -ROAD_GRAVITY });
     this.world.timestep = FIXED_STEP;
+    this.standardSolverIterations = this.world.numSolverIterations;
     this.events = new RAPIER.EventQueue(true);
 
     const support = this.roadSupport(startX);
@@ -739,6 +742,12 @@ export class GamePhysics {
     if (!this.crashed) this.damage.upgradeArmor(stats.armor);
   }
 
+  setLowGraphics(enabled: boolean): void {
+    if (enabled === this.lowGraphics) return;
+    this.lowGraphics = enabled;
+    this.world.numSolverIterations = enabled ? 2 : this.standardSolverIterations;
+  }
+
   private updateWeapon(controls: Controls): void {
     if (!this.pursuit.disabled && this.policeHealth <= 0) this.policeHealth = 12;
     const targets: CombatTarget[] = [];
@@ -757,7 +766,7 @@ export class GamePhysics {
     const boxes = new Map(this.randomBoxStates.map(box => [box.id, box]));
     for (const box of boxes.values()) targets.push({ id: box.id, kind: 'box', x: box.x, y: box.y,
       radius: .58, health: this.boxHealth.get(box.id) ?? BOX_MAX_HEALTH,
-      vy: box.airborne ? Math.cos(this.time * 1.5 + box.phase) * .045 * 1.5 : 0 });
+      vy: box.airborne && !this.lowGraphics ? Math.cos(this.time * 1.5 + box.phase) * .045 * 1.5 : 0 });
     for (const actor of this.ragdolls.values()) {
       for (const part of RAGDOLL_PARTS) {
         const body = actor.bodies[part];
@@ -862,7 +871,7 @@ export class GamePhysics {
     const recorded = { ...event, serial: ++this.breakSerial, age: 0 };
     this.breakEvents.push(recorded);
     if (this.breakEvents.length > 32) this.breakEvents.shift();
-    this.debrisShards.spawn(recorded);
+    this.debrisShards.spawn(recorded, this.lowGraphics);
   }
 
   private readonly onDebrisHit = (actor: Ragdoll): void => {
@@ -1190,7 +1199,7 @@ export class GamePhysics {
     if (this.distance < BOX_UNLOCK_DISTANCE) return [];
     const boxes: RandomBoxSpec[] = [];
     for (const chunk of this.chunks.values()) for (const box of chunk.spec.boxes) {
-      if (!this.boxRewards.opened.has(box.id)) boxes.push(box.airborne
+      if (!this.boxRewards.opened.has(box.id)) boxes.push(box.airborne && !this.lowGraphics
         ? { ...box, y: box.y + Math.sin(this.time * 1.5 + box.phase) * .045 } : box);
     }
     return boxes;

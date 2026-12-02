@@ -21,6 +21,7 @@ const stubs = {
     get hazardStates(){return []} get chunks(){return new Map()} get distance(){return globalThis.snapshot.distance}
     get crashed(){return globalThis.dead} snapshot(alpha){globalThis.lastAlpha=alpha;globalThis.snapshot.weapon=this.weapon.snapshot();return globalThis.snapshot} dispose(){}
     selectVehicle(id){globalThis.physicsVehicle=id}
+    setLowGraphics(enabled){globalThis.lowGraphicsPhysics=enabled}
     equipWeapon(id,xp){return this.weapon.equip(id,xp)} weaponAmmo(id){return this.weapon.ammoFor(id)}
     upgradeWeapon(id,level){this.weapon.setUpgradeLevel(id,level)}
     upgradeCar(upgrades){const s=globalThis.snapshot;this.damage.upgradeArmor(upgrades.armor??0);Object.assign(s,{carUpgrades:upgrades,health:this.damage.health,hullHealth:this.damage.hullHealth,maxHealth:this.damage.maxHealth,armorMask:this.damage.armorMask})}
@@ -32,7 +33,7 @@ const stubs = {
       else s.invincibilityRemaining=Math.max(0,s.invincibilityRemaining-1/120);
     }
   }`,
-  visuals: `export class GameVisuals {setVehicle(id){globalThis.vehicle=id} setPaint(id){globalThis.paint=id} setMap(){} resetCameraForRun(){} render(s,p,dt,running,frozen,wallDelta){globalThis.lastRender={dt,running,frozen,wallDelta,health:s.health}}}`,
+  visuals: `export class GameVisuals {setVehicle(id){globalThis.vehicle=id} setPaint(id){globalThis.paint=id} setMap(){} setLowGraphics(enabled){globalThis.lowGraphicsVisuals=enabled} resetCameraForRun(){} render(s,p,dt,running,frozen,wallDelta){globalThis.renderCount=(globalThis.renderCount??0)+1;globalThis.lastRender={dt,running,frozen,wallDelta,health:s.health}}}`,
   audio: `export class GameAudio {muted=false;unlock(){return Promise.resolve()} toggleMuted(){return this.muted=!this.muted} setBackgrounded(value){globalThis.audioBackgrounded=value}
     setMenuMusic(){} play(event){globalThis.sounds.push(event)} update(s,r){globalThis.audioRunning=r} suspend(){} reset(){} }`,
   css: '',
@@ -490,6 +491,35 @@ test('FPS counter exists only in development and samples actual frame timing twi
   p.advance(6000);
   for (let now = 6025; now <= 6500; now += 25) p.advance(now);
   assert.equal(counter.textContent, '40 FPS', 'ignores a suspended tab interval');
+});
+
+test('Low Graphics persists, caps rendering at 30 FPS, and keeps the fixed driving timestep', async () => {
+  const p = await page('fa-IR');
+  const toggle = p.ids.get('low-graphics-button');
+  assert.equal(toggle.getAttribute('aria-label'), 'گرافیک پایین');
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  await p.click('low-graphics-button');
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(p.context.lowGraphicsPhysics, true);
+  assert.equal(p.context.lowGraphicsVisuals, true);
+
+  const reloaded = await page('en-US', Object.fromEntries(p.storage));
+  assert.equal(reloaded.ids.get('low-graphics-button').getAttribute('aria-pressed'), 'true');
+  assert.equal(reloaded.context.lowGraphicsPhysics, true);
+  assert.equal(reloaded.context.lowGraphicsVisuals, true);
+  await reloaded.click('primary-button');
+
+  for (const [start, expected] of [[0, 30], [1000, 60]]) {
+    if (start) await reloaded.click('low-graphics-button');
+    reloaded.advance(start);
+    const renderCount = reloaded.context.renderCount;
+    const steps = reloaded.context.steps;
+    for (let frame = 1; frame <= 120; frame++) reloaded.advance(start + frame * 1000 / 120);
+    assert.equal(reloaded.context.renderCount - renderCount, expected);
+    assert.ok(Math.abs(reloaded.context.steps - steps - 120) <= 1);
+  }
+  assert.equal(reloaded.context.lowGraphicsPhysics, false);
+  assert.equal(reloaded.context.lowGraphicsVisuals, false);
 });
 
 test('health HUD localizes; an impact freezes physics for 500 ms, plays once, then shows protection', async () => {

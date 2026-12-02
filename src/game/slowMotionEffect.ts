@@ -88,5 +88,10 @@ export class SlowMotionEffect {
     renderer.render(this.scene, this.camera);
   }
 
-  dispose(): void { this.target.dispose(); this.quad.geometry.dispose(); this.material.dispose(); }
+  releaseTarget(): void {
+    this.level = 0;
+    this.target.dispose();
+  }
+
+  dispose(): void { this.releaseTarget(); this.quad.geometry.dispose(); this.material.dispose(); }
 }

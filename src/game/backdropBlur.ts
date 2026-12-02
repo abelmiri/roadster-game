@@ -74,8 +74,12 @@ export class BackdropBlur {
     renderer.autoClear = true;
   }
 
-  dispose(): void {
+  releaseTargets(): void {
     this.target.dispose(); this.blurred.dispose();
+  }
+
+  dispose(): void {
+    this.releaseTargets();
     this.quad.geometry.dispose(); this.material.dispose();
     this.presentationQuad.geometry.dispose();
     (this.presentationQuad.material as THREE.Material).dispose();

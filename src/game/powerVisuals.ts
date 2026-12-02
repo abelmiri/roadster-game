@@ -205,10 +205,11 @@ export class RandomBoxVisuals {
   }
 
   update(boxes: readonly RandomBoxSpec[], delta: number, running: boolean,
-    events: readonly BoxRewardEvent[] = [], serial = 0): void {
+    events: readonly BoxRewardEvent[] = [], serial = 0, lowGraphics = false): void {
     const dt = running && Number.isFinite(delta) ? Math.max(0, delta) : 0;
     if (serial < this.lastSerial) this.reset();
     this.elapsed += dt;
+    if (!boxes.length && !this.crates.size && serial === this.lastSerial) return;
     const alive = new Set(boxes.map(box => box.id));
     // Remove streamed-out idle crates first; reward animations finish locally
     // even when their physics target disappears from the chunk immediately.
@@ -277,6 +278,10 @@ export class RandomBoxVisuals {
           flame.position.y = -.72 - .19 * power;
         }
       }
+    }
+    if (lowGraphics) {
+      this.smoke.count = 0;
+      return;
     }
     let count = 0;
     for (const box of boxes) {

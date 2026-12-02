@@ -58,10 +58,11 @@ export class ImpactSparks {
     this.mesh.renderOrder = 3;
   }
 
-  private emit(event: SparkEvent): void {
+  private emit(event: SparkEvent, lowGraphics: boolean): void {
     const projectile = event.kind === 'projectile' || event.kind === 'terrain';
     const terrain = event.kind === 'terrain';
-    const count = terrain ? 7 : projectile ? 18 + Math.round(event.strength * 0.4) : Math.round(60 + Math.min(24, event.strength) * 1.5);
+    const fullCount = terrain ? 7 : projectile ? 18 + Math.round(event.strength * 0.4) : Math.round(60 + Math.min(24, event.strength) * 1.5);
+    const count = lowGraphics ? Math.ceil(fullCount / 3) : fullCount;
     for (let i = 0; i < count; i++) {
       const spark = this.sparks[this.cursor];
       this.cursor = (this.cursor + 1) % CAPACITY;
@@ -85,7 +86,7 @@ export class ImpactSparks {
   }
 
   update(events: readonly SparkEvent[], serial: number, delta: number, running = true,
-    road?: { hasRoad(x: number): boolean }): void {
+    road?: { hasRoad(x: number): boolean }, lowGraphics = false): void {
     let changed = false;
     if (serial < this.serial) {
       for (const spark of this.sparks) spark.life = 0;
@@ -93,7 +94,7 @@ export class ImpactSparks {
       this.cursor = 0;
       changed = true;
     }
-    for (const event of events) if (event.serial > this.serial) { this.emit(event); changed = true; }
+    for (const event of events) if (event.serial > this.serial) { this.emit(event, lowGraphics); changed = true; }
     this.serial = serial;
     const dt = running ? Math.min(Math.max(delta, 0), 0.06) : 0;
     if (!changed && (!dt || !this.mesh.count)) return;

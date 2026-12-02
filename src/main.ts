@@ -117,6 +117,7 @@ const compactMenu = window.matchMedia('(max-width: 900px), (pointer: coarse) and
 const gameShell = element<HTMLDivElement>('game-shell');
 const soundButton = element<HTMLButtonElement>('sound-button');
 const musicButton = element<HTMLButtonElement>('music-button');
+const lowGraphicsButton = element<HTMLButtonElement>('low-graphics-button');
 const fullscreenButton = element<HTMLButtonElement>('fullscreen-button');
 const languageButton = element<HTMLButtonElement>('language-button');
 function syncMobileSettingsPlacement(): void {
@@ -147,7 +148,9 @@ mobileSettingsButton.addEventListener('click', openMobileSettings);
 mobileSettingsClose.addEventListener('click', () => closeMobileSettings());
 mobileSettingsBackdrop.addEventListener('click', () => closeMobileSettings());
 mobileSettingsActions.addEventListener('click', event => {
-  if (event.target instanceof Element && event.target.closest('button')) closeMobileSettings(false);
+  if (!(event.target instanceof Element)) return;
+  const button = event.target.closest('button');
+  if (button && button !== lowGraphicsButton) closeMobileSettings(false);
 }, true);
 const audio = new GameAudio();
 const musicShouldPlay = (): boolean => audio.musicOn && status !== 'loading' && status !== 'error' &&
@@ -161,6 +164,9 @@ document.addEventListener('pointerdown', unlockAudioOnUserGesture, { capture: tr
 document.addEventListener('keydown', unlockAudioOnUserGesture, { capture: true });
 let progressStorage: Storage | undefined;
 try { progressStorage = localStorage; } catch { /* Keep the game playable when browser storage is unavailable. */ }
+const lowGraphicsKey = 'roadster-low-graphics';
+let lowGraphics = false;
+try { lowGraphics = progressStorage?.getItem(lowGraphicsKey) === '1'; } catch { /* Optional preference storage. */ }
 const sync = progressStorage ? new GameSync(progressStorage) : null;
 let syncReady = false;
 const gameStorage = progressStorage ? {
@@ -675,6 +681,13 @@ function updateMusicButton(): void {
   musicButton.title = t(audio.musicOn ? 'muteMusicTitle' : 'unmuteMusicTitle');
 }
 
+function updateLowGraphicsButton(): void {
+  gameShell.classList.toggle('is-low-graphics', lowGraphics);
+  lowGraphicsButton.setAttribute('aria-pressed', String(lowGraphics));
+  lowGraphicsButton.setAttribute('aria-label', t('lowGraphics'));
+  lowGraphicsButton.title = t('lowGraphicsTitle');
+}
+
 type FullscreenDocument = Document & { webkitFullscreenElement?: Element | null; webkitFullscreenEnabled?: boolean; webkitExitFullscreen?: () => void };
 type FullscreenElement = HTMLElement & { webkitRequestFullscreen?: () => void };
 
@@ -976,6 +989,7 @@ function updateLanguage(): void {
   mobileSettingsButton.setAttribute('aria-label', t('mobileSettingsTitle'));
   mobileSettingsButton.title = t('mobileSettingsTitle');
   mobileSettingsBackdrop.setAttribute('aria-label', t('closeSettings'));
+  updateLowGraphicsButton();
   element('language-en').classList.toggle('is-active', getLanguage() === 'en');
   element('language-fa').classList.toggle('is-active', getLanguage() === 'fa');
   updateAudioButton();
@@ -1847,6 +1861,14 @@ resumeCountdownUi.addEventListener('click', cancelResumeCountdown);
 pauseButton.addEventListener('click', () => { if (status === 'running') pause(); else if (status === 'paused') start(); });
 soundButton.addEventListener('click', toggleSound);
 musicButton.addEventListener('click', toggleMusic);
+lowGraphicsButton.addEventListener('click', () => {
+  lowGraphics = !lowGraphics;
+  try { progressStorage?.setItem(lowGraphicsKey, lowGraphics ? '1' : '0'); } catch { /* Optional preference storage. */ }
+  physics?.setLowGraphics(lowGraphics);
+  visuals?.setLowGraphics(lowGraphics);
+  nextFrameAt = -Infinity;
+  updateLowGraphicsButton();
+});
 fullscreenButton.addEventListener('click', toggleFullscreen);
 element('fullscreen-help-close').addEventListener('click', () => {
   element('fullscreen-help').hidden = true;
@@ -1881,11 +1903,12 @@ function fail(key: 'bootError' | 'runtimeError'): void {
 }
 
 function frame(now: number): void {
-  // Keep a 60 FPS presentation cadence independent of faster displays.
+  // Cap the presentation cadence independently of the display's refresh rate.
   // Simulation still uses its fixed 120 Hz physics step for stable handling.
   const mode = race ? (lan.room?.phase === 'results' ? 'menu' : 'play')
     : status === 'running' && mobileSettingsDialog.hidden ? 'play' : status === 'crashed' ? 'crash' : 'menu';
-  const interval = mode === 'play' ? 1000 / 60 : mode === 'crash' ? 1000 / 30 : 1000 / 15;
+  const fps = mode === 'menu' ? 15 : lowGraphics || mode === 'crash' ? 30 : 60;
+  const interval = 1000 / fps;
   if (mode !== lastFrameMode) { nextFrameAt = now; lastFrameMode = mode; }
   if (document.hidden || now + 0.5 < nextFrameAt) {
     if (document.hidden) lastFrame = now;
@@ -2075,9 +2098,11 @@ function renderFrame(now: number): void {
 }
 
 function createSoloGame(): GamePhysics {
-  return new Physics(7, { id: loadout.selected, xp: experience.total, upgrades: player.weaponUpgrades,
+  const game = new Physics(7, { id: loadout.selected, xp: experience.total, upgrades: player.weaponUpgrades,
     ownedWeapons: WEAPONS.filter(spec => player.ownsWeapon(spec.id)).map(spec => spec.id),
     carUpgrades: player.carUpgrades, vehicle: player.selectedVehicle });
+  game.setLowGraphics(lowGraphics);
+  return game;
 }
 
 async function restoreProgress(): Promise<void> {
@@ -2109,6 +2134,7 @@ async function boot(): Promise<void> {
     syncReady = true;
     physics = createSoloGame();
     visuals = new GameVisuals(sceneElement);
+    visuals.setLowGraphics(lowGraphics);
     visuals.setVehicle(player.selectedVehicle);
     visuals.setPaint(player.selectedPaint);
     visuals.setMap(selectedMap);

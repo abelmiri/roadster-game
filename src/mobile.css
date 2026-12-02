@@ -292,10 +292,10 @@
   #mobile-settings-button { position: absolute; top: max(14px,env(safe-area-inset-top)); right: calc(var(--mobile-corner-gap) + 54px); display: block; width: 46px; height: 46px; border-color: #ffffff66; background: #26374662; backdrop-filter: blur(12px); }
   #mobile-settings-button[hidden] { display: none; }
   #mobile-settings-button svg { width: 23px; height: 23px; }
-  .mobile-settings-dialog { position: fixed; z-index: 30; inset: 0; display: grid; place-items: center; padding: max(18px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left)); isolation: isolate; }
+  .mobile-settings-dialog { position: fixed; z-index: 30; inset: 0; display: grid; grid-template-rows: minmax(0,1fr); place-items: center; padding: max(18px,env(safe-area-inset-top)) max(18px,env(safe-area-inset-right)) max(18px,env(safe-area-inset-bottom)) max(18px,env(safe-area-inset-left)); isolation: isolate; }
   .mobile-settings-dialog[hidden] { display: none; }
   .mobile-settings-backdrop { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; border: 0; background: #071421a8; backdrop-filter: blur(11px); -webkit-backdrop-filter: blur(11px); }
-  .mobile-settings-card { position: relative; width: min(420px,100%); overflow: hidden; padding: clamp(20px,5vw,28px); border: 1px solid #a6f4df55; border-radius: 22px; background: radial-gradient(ellipse at 8% 0,#a6f4df18,transparent 46%),linear-gradient(145deg,#203c50f5,#102234f7 72%); box-shadow: 0 28px 90px #020911b8, inset 0 1px #ffffff16; animation: mobile-settings-enter .22s cubic-bezier(.2,.8,.2,1) both; }
+  .mobile-settings-card { position: relative; width: min(420px,100%); max-height: 100%; overflow: auto; padding: clamp(20px,5vw,28px); border: 1px solid #a6f4df55; border-radius: 22px; background: radial-gradient(ellipse at 8% 0,#a6f4df18,transparent 46%),linear-gradient(145deg,#203c50f5,#102234f7 72%); box-shadow: 0 28px 90px #020911b8, inset 0 1px #ffffff16; animation: mobile-settings-enter .22s cubic-bezier(.2,.8,.2,1) both; }
   .mobile-settings-card::before { position: absolute; top: 0; left: 22px; right: 22px; height: 1px; background: linear-gradient(90deg,transparent,#a6f4dfaa,transparent); content: ""; }
   .mobile-settings-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   .mobile-settings-eyebrow { color: #9cebd7; font-size: 8px; font-weight: 850; letter-spacing: .2em; }
@@ -311,6 +311,10 @@
   .mobile-settings-actions .settings-controls > .icon-button svg { flex: 0 0 auto; width: 25px; height: 25px; }
   .mobile-settings-actions .settings-controls > .icon-button::after { display: block; content: attr(aria-label); max-width: 100%; overflow: hidden; color: #bfd5d3; font-size: 8px; font-weight: 750; line-height: 1.2; text-overflow: ellipsis; white-space: nowrap; }
   html[lang=fa] .mobile-settings-actions .settings-controls > .icon-button::after { font-size: 9px; }
+  .mobile-settings-actions .settings-controls > .low-graphics-button { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 8px; height: 42px; }
+  .mobile-settings-actions .low-graphics-button .button-icon { margin: 0; }
+  .mobile-settings-actions .settings-controls > .low-graphics-button::after,
+  html[lang=fa] .mobile-settings-actions .settings-controls > .low-graphics-button::after { color: inherit; font-size: 12px; }
   .mobile-settings-actions .settings-controls > .language-button { grid-column: 1 / -1; display: flex; min-height: 47px; height: 47px; justify-content: center; gap: 8px; border-color: #a6f4df35; border-radius: 13px; background: #a6f4df0c; color: #e9fff8; font-size: 12px; }
   .mobile-settings-actions .settings-controls > .language-button:hover { background: #a6f4df18; }
   @keyframes mobile-settings-enter { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }

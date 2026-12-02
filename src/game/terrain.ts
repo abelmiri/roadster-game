@@ -155,6 +155,7 @@ export function createRoadCapGeometry(start: number, end: number): THREE.BufferG
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(shades, 3));
+  geometry.addGroup(0, positions.length / 3, 0);
   geometry.computeVertexNormals();
   return geometry;
 }

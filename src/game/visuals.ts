@@ -120,6 +120,10 @@ export class GameVisuals {
   private readonly groundMat = createTerrainMaterial(THEMES[0].road);
   private readonly moonGroundMat = createMoonTerrainMaterial(MOON_THEME.road);
   private readonly roadSideMat = new THREE.MeshLambertMaterial({ color: THEMES[0].roadSide, flatShading: true });
+  private readonly lowGroundMat = new THREE.MeshLambertMaterial({ color: THEMES[0].road, flatShading: true });
+  private readonly lowRoadCapMat = new THREE.MeshLambertMaterial({ color: THEMES[0].road, vertexColors: true, flatShading: true });
+  private readonly terrainMaterials = [this.groundMat, this.roadSideMat];
+  private readonly roadCapMaterials = [this.roadCapMat];
   private readonly stripeMat = new THREE.MeshBasicMaterial({ color: THEMES[0].stripe });
   private readonly stripeGlowMat = new THREE.MeshBasicMaterial({
     color: THEMES[0].stripe, transparent: true, opacity: 0.4, blending: THREE.AdditiveBlending, depthWrite: false,
@@ -186,6 +190,7 @@ export class GameVisuals {
   private cameraResetPending = false;
   private elapsed = 0;
   private policeTime = 0;
+  private lowGraphics = false;
   private qualityLevel = 0;
   private measuredFrames = 0;
   private measuredTime = 0;
@@ -469,11 +474,10 @@ export class GameVisuals {
 
   private roadSection(start: number, end: number, group: THREE.Group): void {
     const samples = Math.max(2, Math.ceil((end - start) / 0.35));
-    const ground = this.currentMap === 'moon' ? this.moonGroundMat : this.groundMat;
-    const road = new THREE.Mesh(createTerrainGeometry(start, end), [ground, this.roadSideMat]);
+    const road = new THREE.Mesh(createTerrainGeometry(start, end), this.terrainMaterials);
     road.position.z = -0.75;
     group.add(road);
-    group.add(new THREE.Mesh(createRoadCapGeometry(start, end), this.roadCapMat));
+    group.add(new THREE.Mesh(createRoadCapGeometry(start, end), this.roadCapMaterials));
     group.add(new THREE.Mesh(createRoadGlowGeometry(start, end), this.edgeGlowMat));
 
     const linePoints: THREE.Vector3[] = [];
@@ -675,6 +679,8 @@ export class GameVisuals {
       this.nearMat.color.copy(moon.near);
       this.roadMat.color.copy(moon.road);
       this.roadCapMat.color.copy(moon.road);
+      this.lowRoadCapMat.color.copy(moon.road);
+      this.lowGroundMat.color.copy(moon.road).multiplyScalar(.72);
       this.roadSideMat.color.copy(moon.roadSide);
       this.hazeColor.copy(moon.haze);
       this.stripeMat.color.copy(moon.stripe);
@@ -701,6 +707,8 @@ export class GameVisuals {
     this.roadMat.color.lerpColors(a.road, b.road, t);
     this.roadCapMat.color.lerpColors(a.road, b.road, t);
     this.groundMat.color.lerpColors(a.road, b.road, t);
+    this.lowRoadCapMat.color.copy(this.roadCapMat.color);
+    this.lowGroundMat.color.copy(this.groundMat.color).multiplyScalar(.85);
     this.roadSideMat.color.lerpColors(a.roadSide, b.roadSide, t);
     this.hazeColor.lerpColors(a.haze, b.haze, t);
     this.stripeMat.color.lerpColors(a.stripe, b.stripe, t);
@@ -727,19 +735,48 @@ export class GameVisuals {
       return;
     }
     this.city.update(this.cameraX);
-    for (const vehicle of this.traffic) {
-      const x = vehicle.baseX + this.cameraX * 0.42 + this.elapsed * vehicle.speed;
-      vehicle.mesh.position.x = wrapCityMotion(x, this.cameraX, 82);
-      vehicle.mesh.position.y = vehicle.altitude + Math.sin(this.elapsed * 1.8 + vehicle.phase) * 0.10;
-    }
-    for (const drone of this.backgroundDrones) {
-      const x = drone.baseX + this.cameraX * 0.51 + this.elapsed * drone.speed;
-      drone.mesh.position.x = wrapCityMotion(x, this.cameraX, 80);
-      drone.mesh.position.y = drone.altitude + Math.sin(this.elapsed * 1.3 + drone.phase) * 0.10;
-      drone.mesh.rotation.z = Math.sin(this.elapsed * 0.8 + drone.phase) * 0.025;
+    if (!this.lowGraphics) {
+      for (const vehicle of this.traffic) {
+        const x = vehicle.baseX + this.cameraX * 0.42 + this.elapsed * vehicle.speed;
+        vehicle.mesh.position.x = wrapCityMotion(x, this.cameraX, 82);
+        vehicle.mesh.position.y = vehicle.altitude + Math.sin(this.elapsed * 1.8 + vehicle.phase) * 0.10;
+      }
+      for (const drone of this.backgroundDrones) {
+        const x = drone.baseX + this.cameraX * 0.51 + this.elapsed * drone.speed;
+        drone.mesh.position.x = wrapCityMotion(x, this.cameraX, 80);
+        drone.mesh.position.y = drone.altitude + Math.sin(this.elapsed * 1.3 + drone.phase) * 0.10;
+        drone.mesh.rotation.z = Math.sin(this.elapsed * 0.8 + drone.phase) * 0.025;
+      }
     }
     this.sun.position.set(this.cameraX + 11, this.cameraY + 5.3, -29);
     this.moon.position.set(this.cameraX + 11, this.cameraY + 5.3, -28);
+  }
+
+  private updateBackdropDetails(): void {
+    const visible = this.currentMap === 'earth' && !this.lowGraphics;
+    for (const vehicle of this.traffic) vehicle.mesh.visible = visible;
+    for (const drone of this.backgroundDrones) drone.mesh.visible = visible;
+    for (const cloud of this.clouds) cloud.visible = visible;
+  }
+
+  private updateTerrainMaterials(): void {
+    // Streamed meshes share these arrays, so switching quality keeps their geometry.
+    this.terrainMaterials[0] = this.lowGraphics ? this.lowGroundMat
+      : this.currentMap === 'moon' ? this.moonGroundMat : this.groundMat;
+    this.roadCapMaterials[0] = this.lowGraphics ? this.lowRoadCapMat : this.roadCapMat;
+  }
+
+  setLowGraphics(enabled: boolean): void {
+    if (enabled === this.lowGraphics) return;
+    this.lowGraphics = enabled;
+    this.updateBackdropDetails();
+    this.updateTerrainMaterials();
+    this.edgeGlowMat.visible = this.stripeGlowMat.visible = this.windowMat.visible = !enabled;
+    if (enabled) {
+      this.blur.releaseTargets();
+      this.slowMotion.releaseTarget();
+    }
+    this.requestResize();
   }
 
   setMap(map: GameMap): void {
@@ -747,9 +784,8 @@ export class GameVisuals {
     this.currentMap = map;
     const moon = map === 'moon';
     this.city.group.visible = !moon;
-    for (const vehicle of this.traffic) vehicle.mesh.visible = !moon;
-    for (const drone of this.backgroundDrones) drone.mesh.visible = !moon;
-    for (const cloud of this.clouds) cloud.visible = !moon;
+    this.updateBackdropDetails();
+    this.updateTerrainMaterials();
     this.earth.visible = moon;
     this.galaxy.visible = moon;
     if (moon && !this.galaxyMat.map) this.galaxyMat.map = this.createGalaxyTexture();
@@ -834,7 +870,7 @@ export class GameVisuals {
 
   render(snapshot: GameSnapshot, physics: GamePhysics, delta: number, running = true, impactFrozen = false, wallDelta = delta,
     slowMotion = 0): void {
-    this.updateRenderQuality(running, wallDelta);
+    this.updateRenderQuality(running && !this.lowGraphics, wallDelta);
     // Resizing clears the WebGL canvas. Do it only when this frame will redraw it.
     if (this.resizePending) this.resize();
     const sceneDelta = impactFrozen ? 0 : delta;
@@ -859,9 +895,9 @@ export class GameVisuals {
       wheel.rotation.z = pose.angle;
     });
     this.fanGlow.visible = snapshot.suctionActive;
-    this.smoke.update(snapshot, delta, running, snapshot.crashed ? 2 : 1);
-    this.debris.update(snapshot.breakEvents, snapshot.breakSerial, delta, running, physics.generator);
-    this.sparks.update(snapshot.sparkEvents, snapshot.sparkSerial, delta, running, physics.generator);
+    this.smoke.update(snapshot, delta, running, snapshot.crashed && !this.lowGraphics ? 2 : 1);
+    this.debris.update(snapshot.breakEvents, snapshot.breakSerial, delta, running, physics.generator, this.lowGraphics);
+    this.sparks.update(snapshot.sparkEvents, snapshot.sparkSerial, delta, running, physics.generator, this.lowGraphics);
     this.police.update(snapshot.police, this.policeTime);
     if (snapshot.policeWreck) {
       this.policeWreck.updateWreck(snapshot.policeWreck);
@@ -883,7 +919,8 @@ export class GameVisuals {
     this.impactCamera.update(snapshot.sparkEvents, snapshot.sparkSerial, snapshot.crashed, wallDelta,
       running || impactFrozen, snapshot.crashPosition ?? snapshot.car, snapshot.ragdollRamSerial);
     const baseViewHeight = this.drivingCamera.halfHeight;
-    const nextHeight = baseViewHeight / this.impactCamera.zoom;
+    const cameraEffectScale = this.lowGraphics ? .35 : 1;
+    const nextHeight = baseViewHeight / (1 + (this.impactCamera.zoom - 1) * cameraEffectScale);
     if (Math.abs(nextHeight - this.viewHeight) > 0.00001) {
       this.viewHeight = nextHeight;
       this.camera.left = -this.viewHeight * this.aspect; this.camera.right = this.viewHeight * this.aspect;
@@ -894,7 +931,7 @@ export class GameVisuals {
     let targetX = snapshot.loop && center ? center.x + width * 0.08 : snapshot.car.x + width * CAMERA_LOOK_AHEAD;
     let targetY = (center ? roadY + (center.y - roadY) * loopView : roadY) + this.drivingCamera.lift;
     const focus = this.impactCamera.focus(snapshot.car);
-    const amount = this.impactCamera.amount;
+    const amount = this.impactCamera.amount * cameraEffectScale;
     targetX += (focus.x - targetX) * amount;
     targetY += (focus.y - targetY) * amount;
     const cameraDelta = drivingDelta + Math.max(0, wallDelta - drivingDelta) * amount;
@@ -917,9 +954,17 @@ export class GameVisuals {
     this.hazardHalos.update(physics.hazardStates, this.viewHeight,
       this.host.clientHeight || window.innerHeight, viewLeft, viewRight);
     this.randomBoxes.update(physics.randomBoxStates, sceneDelta, running && !impactFrozen,
-      snapshot.boxRewardEvents, snapshot.boxRewardSerial);
+      snapshot.boxRewardEvents, snapshot.boxRewardSerial, this.lowGraphics);
     this.depot.update(this.cameraX, this.viewHeight * this.aspect, this.elapsed);
     this.updateBackdrop();
+    if (this.lowGraphics) {
+      this.renderer.render(this.backdrop, this.camera);
+      this.renderer.clearDepth();
+      this.renderer.autoClear = false;
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.autoClear = true;
+      return;
+    }
     const slowing = this.slowMotion.update(slowMotion, wallDelta);
     this.blur.render(this.renderer, this.backdrop, this.scene, this.camera, this.hazeColor, this.elapsed,
       slowing ? this.slowMotion.target : null);
@@ -959,24 +1004,28 @@ export class GameVisuals {
     this.resizePending = false;
     const width = this.host.clientWidth || window.innerWidth;
     const height = this.host.clientHeight || window.innerHeight;
-    const pixelBudget = (this.mobileGpu ? [1_200_000, 900_000, 700_000] :
+    const pixelBudget = this.lowGraphics ? 550_000 : (this.mobileGpu ? [1_200_000, 900_000, 700_000] :
       [2_400_000, 1_600_000, 1_100_000])[this.qualityLevel];
-    const pixelRatio = Math.max(0.5, Math.min(window.devicePixelRatio || 1,
-      this.mobileGpu ? 1.25 : 1.5, Math.sqrt(pixelBudget / (width * height))));
-    if (width === this.renderWidth && height === this.renderHeight && pixelRatio === this.renderer.getPixelRatio()) return;
-    this.renderWidth = width;
-    this.renderHeight = height;
-    this.aspect = width / height;
-    this.renderer.setDrawingBufferSize(width, height, pixelRatio);
-    this.blur.resize(this.renderer);
-    this.slowMotion.resize(this.renderer);
-    const halfHeight = this.viewHeight;
-    const halfWidth = halfHeight * width / height;
-    this.camera.left = -halfWidth;
-    this.camera.right = halfWidth;
-    this.camera.top = halfHeight;
-    this.camera.bottom = -halfHeight;
-    this.camera.updateProjectionMatrix();
+    const ratioLimit = this.lowGraphics ? .75 : this.mobileGpu ? 1.25 : 1.5;
+    const pixelRatio = Math.max(this.lowGraphics ? .35 : .5,
+      Math.min(window.devicePixelRatio || 1, ratioLimit, Math.sqrt(pixelBudget / (width * height))));
+    if (width !== this.renderWidth || height !== this.renderHeight || pixelRatio !== this.renderer.getPixelRatio()) {
+      this.renderWidth = width;
+      this.renderHeight = height;
+      this.aspect = width / height;
+      this.renderer.setDrawingBufferSize(width, height, pixelRatio);
+      const halfHeight = this.viewHeight;
+      const halfWidth = halfHeight * this.aspect;
+      this.camera.left = -halfWidth;
+      this.camera.right = halfWidth;
+      this.camera.top = halfHeight;
+      this.camera.bottom = -halfHeight;
+      this.camera.updateProjectionMatrix();
+    }
+    if (!this.lowGraphics) {
+      this.blur.resize(this.renderer);
+      this.slowMotion.resize(this.renderer);
+    }
   }
 
   dispose(): void {
@@ -1003,6 +1052,8 @@ export class GameVisuals {
     this.slowMotion.dispose();
     this.groundMat.dispose();
     this.moonGroundMat.dispose();
+    this.lowGroundMat.dispose();
+    this.lowRoadCapMat.dispose();
     this.moon.geometry.dispose();
     this.moonMat.dispose();
     this.earthMat.dispose();
