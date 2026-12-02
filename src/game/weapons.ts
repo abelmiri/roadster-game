@@ -70,7 +70,8 @@ export interface CombatTarget {
   capsule?: { halfHeight: number; angle: number };
 }
 type DamageHandler = (target: CombatTarget, damage: number,
-  impact?: { x: number; y: number; vx: number; vy: number; direct: boolean }) => void;
+  impact: { x: number; y: number; originX: number; originY: number; vx: number; vy: number;
+    direct: boolean; weapon: WeaponId }) => void;
 export interface WeaponPose { x: number; y: number; angle: number; vx: number; vy: number }
 export interface Projectile {
   id: number; weapon: WeaponId; upgradeLevel: number; x: number; y: number; previousX: number; previousY: number;
@@ -344,7 +345,10 @@ export class VehicleWeapon {
   private damage(target: CombatTarget, amount: number, spec: WeaponSpec, x: number, y: number,
     vx: number, vy: number, targets: CombatTarget[], onDamage: DamageHandler,
     onImpact: (impact: WeaponImpact) => void): void {
-    for (const victim of spec.splash ? targets : [target]) {
+    // Handle the direct impact before splash callbacks can remove nearby parts.
+    for (let index = -1; index < (spec.splash ? targets.length : 0); index++) {
+      const victim = index === -1 ? target : targets[index];
+      if (index >= 0 && victim === target) continue;
       const direct = victim === target;
       const extent = victim.radius + (victim.capsule?.halfHeight ?? 0);
       if (victim.health <= 0 || (!direct &&
@@ -352,7 +356,8 @@ export class VehicleWeapon {
       const dealt = direct ? amount : Math.max(1, Math.round(amount * .6));
       const remaining = victim.health - dealt;
       victim.health = remaining <= 1e-9 ? 0 : remaining;
-      onDamage(victim, dealt, { x: direct ? x : victim.x, y: direct ? y : victim.y, vx, vy, direct });
+      onDamage(victim, dealt, { x: direct ? x : victim.x, y: direct ? y : victim.y,
+        originX: x, originY: y, vx, vy, direct, weapon: spec.id });
       this.hitSerial++;
       // Loot crates open or launch away; only actual destruction triggers
       // explosion visuals, sound and the game's explosion slow motion.

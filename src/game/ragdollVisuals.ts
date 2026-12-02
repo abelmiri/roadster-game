@@ -15,11 +15,13 @@ interface RagdollView {
 
 interface BloodParticle {
   age: number; lifetime: number; x: number; y: number; vx: number; vy: number;
-  size: number; angle: number; fragment: boolean; color: THREE.Color;
+  size: number; angle: number; stretch: number; smoke: boolean; color: THREE.Color;
+  bleedAt: number;
 }
 
 const BLOOD_CAPACITY = 384;
 const bloodColor = new THREE.Color('#c51e35');
+const smokeColor = new THREE.Color('#19171b');
 
 function capsuleGeometry(name: RagdollPartName, segments: number): THREE.CapsuleGeometry {
   const { radius, halfHeight } = RAGDOLL_PART_SHAPES[name];
@@ -57,7 +59,8 @@ export class RagdollVisuals {
     depthWrite: false });
   private readonly blood = new THREE.InstancedMesh(this.bloodGeometry, this.bloodMaterial, BLOOD_CAPACITY);
   private readonly bloodParticles: BloodParticle[] = Array.from({ length: BLOOD_CAPACITY }, () =>
-    ({ age: 1, lifetime: 0, x: 0, y: 0, vx: 0, vy: 0, size: 0, angle: 0, fragment: false, color: bloodColor }));
+    ({ age: 1, lifetime: 0, x: 0, y: 0, vx: 0, vy: 0, size: 0, angle: 0,
+      stretch: 1, smoke: false, color: bloodColor, bleedAt: Infinity }));
   private bloodCursor = 0;
   private readonly transform = new THREE.Object3D();
 
@@ -123,30 +126,79 @@ export class RagdollVisuals {
     }
   }
 
+  private takeParticle(x: number, y: number): BloodParticle {
+    const particle = this.bloodParticles[this.bloodCursor];
+    this.bloodCursor = (this.bloodCursor + 1) % BLOOD_CAPACITY;
+    particle.age = 0;
+    particle.x = x;
+    particle.y = y;
+    particle.stretch = 1;
+    particle.smoke = false;
+    particle.bleedAt = Infinity;
+    particle.color = bloodColor;
+    return particle;
+  }
+
   private emitImpact(impact: RagdollPartImpact, outfit: number): void {
     const burst = impact.kind !== 'shot';
     const crush = impact.kind === 'crush';
+    const rocket = impact.kind === 'rocket';
     const direction = crush ? Math.PI / 2 : impact.angle + Math.PI;
-    const count = burst ? 38 : 14;
+    const count = rocket ? 12 : burst ? 32 : 12;
     const spread = crush ? Math.PI : burst ? Math.PI * 2 : 1.75;
     const fragmentColor = this.materialFor(impact.part, outfit).color;
     for (let index = 0; index < count; index++) {
-      const particle = this.bloodParticles[this.bloodCursor];
-      this.bloodCursor = (this.bloodCursor + 1) % this.bloodParticles.length;
+      const particle = this.takeParticle(impact.x, impact.y);
       const angle = direction + ((index + .5) / count - .5) * spread;
       const variation = ((index * 37 + impact.serial * 19) % 17) / 17;
       const speed = burst ? 3.7 + variation * 5 : 2.8 + variation * 3.7;
-      const fragment = burst && index % 6 === 0;
-      particle.age = 0;
+      const fragment = burst && (rocket ? index === 0 : index % 6 === 0);
       particle.lifetime = burst ? .74 : .58;
-      particle.x = impact.x;
-      particle.y = impact.y;
       particle.vx = Math.cos(angle) * speed + THREE.MathUtils.clamp(impact.vx * (crush ? .07 : -.035), -3, 3);
       particle.vy = Math.sin(angle) * speed + (burst ? 1.3 : -impact.vy * .025);
       particle.size = (fragment ? .095 : burst ? .048 : .035) + (index % 4) * .009;
       particle.angle = angle;
-      particle.fragment = fragment;
-      particle.color = fragment ? fragmentColor : bloodColor;
+      if (fragment) {
+        particle.stretch = .6;
+        particle.color = fragmentColor;
+        if (index === 0) particle.bleedAt = .07;
+        if (rocket) {
+          const { radius, halfHeight } = RAGDOLL_PART_SHAPES[impact.part];
+          particle.vx = impact.vx;
+          particle.vy = impact.vy;
+          particle.size = radius;
+          particle.stretch = (halfHeight + radius) / radius;
+        }
+      }
+    }
+
+    if (impact.kind !== 'laser') return;
+    for (let index = 0; index < 9; index++) {
+      const particle = this.takeParticle(impact.x, impact.y);
+      particle.lifetime = .65 + index * .035;
+      particle.vx = (index - 4) * .24;
+      particle.vy = .9 + index * .18;
+      particle.size = .12 + (index % 3) * .04;
+      particle.angle = index;
+      particle.smoke = true;
+      particle.color = smokeColor;
+    }
+  }
+
+  private emitBloodTrails(dt: number): void {
+    if (!dt) return;
+    for (const fragment of this.bloodParticles) {
+      if (fragment.age + dt < fragment.bleedAt || fragment.age >= fragment.lifetime) continue;
+      fragment.bleedAt = fragment.bleedAt < .32 ? fragment.bleedAt + .09 : Infinity;
+      const { x, y, vx, vy } = fragment;
+      for (let index = -1; index <= 1; index++) {
+        const drop = this.takeParticle(x, y);
+        drop.lifetime = .30;
+        drop.vx = vx * .35 + index * 1.6;
+        drop.vy = vy * .35 + 1.2 - Math.abs(index) * .8;
+        drop.angle = 0;
+        drop.size = .045;
+      }
     }
   }
 
@@ -186,19 +238,21 @@ export class RagdollVisuals {
     }
     const dt = Math.min(Math.max(delta, 0), .06);
     if (!newBlood && (!dt || !this.blood.count)) return;
+    this.emitBloodTrails(dt);
     const drag = Math.exp(-2 * dt);
     let bloodCount = 0;
     for (const particle of this.bloodParticles) {
       if (particle.age >= particle.lifetime) continue;
       particle.age += dt;
       if (particle.age >= particle.lifetime) continue;
-      particle.vy -= 9 * dt;
+      particle.vy += (particle.smoke ? .7 : -9) * dt;
       particle.x += particle.vx * dt; particle.y += particle.vy * dt;
       particle.vx *= drag;
-      const size = particle.size * (1 - particle.age / particle.lifetime);
+      const progress = particle.age / particle.lifetime;
+      const size = particle.size * (particle.smoke ? (1 + 3 * progress) * (1 - progress ** 4) : 1 - progress);
       this.transform.position.set(particle.x, particle.y, 1.68);
       this.transform.rotation.z = particle.angle + particle.age * 8;
-      this.transform.scale.set(size, particle.fragment ? size * .6 : size, size);
+      this.transform.scale.set(size, size * particle.stretch, size);
       this.transform.updateMatrix();
       this.blood.setColorAt(bloodCount, particle.color);
       this.blood.setMatrixAt(bloodCount++, this.transform.matrix);

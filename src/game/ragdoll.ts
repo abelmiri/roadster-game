@@ -19,11 +19,11 @@ export interface RagdollGroundEvent { serial: number; x: number; y: number; spee
 export interface RagdollPartImpact extends RagdollImpact {
   serial: number;
   part: RagdollPartName;
-  kind: 'shot' | 'shot-burst' | 'crush';
+  kind: 'shot' | 'shot-burst' | 'crush' | 'rocket' | 'laser';
   time: number;
 }
 
-const SHOTS_TO_BURST = 5;
+const SHOTS_TO_BURST = 3;
 const SHOULDER_OFFSET = .19;
 const HIP_OFFSET = .12;
 
@@ -255,7 +255,27 @@ export class Ragdoll {
     this.burstPart(part, impact, 'crush');
   }
 
-  private burstPart(part: RagdollPartName, impact: RagdollImpact, kind: 'shot-burst' | 'crush'): void {
+  laser(part: RagdollPartName, impact: RagdollImpact): void {
+    if (!this.hasPart(part)) return;
+    this.activateDynamics();
+    this.burstPart(part, impact, 'laser');
+  }
+
+  blast(impact: RagdollImpact): void {
+    this.activateDynamics();
+    const forward = Math.cos(impact.angle);
+    for (const [index, part] of RAGDOLL_PARTS.entries()) {
+      if (!this.hasPart(part)) continue;
+      const { x, y } = this.bodies[part].translation();
+      const dx = x - impact.x, dy = y - impact.y;
+      const angle = Math.hypot(dx, dy) > .05 ? Math.atan2(dy, dx) : index * 2.4;
+      this.burstPart(part, { x, y, angle,
+        vx: forward * 5 + Math.cos(angle) * 7, vy: 5 + Math.sin(angle) * 6 }, 'rocket');
+    }
+  }
+
+  private burstPart(part: RagdollPartName, impact: RagdollImpact,
+    kind: Exclude<RagdollPartImpact['kind'], 'shot'>): void {
     this.burstParts.add(part);
     this.debrisBoundsDirty = true;
     for (let index = this.joints.length - 1; index >= 0; index--) {

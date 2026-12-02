@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
-import { Matrix4, Vector3, MeshLambertMaterial } from 'three';
+import { Color, Matrix4, Vector3, MeshLambertMaterial } from 'three';
 
 let CityBuildings, ObstacleDebris, CarBodyDamage, createRoadsterBody;
 let CarArmorVisual, carGarageIcon;
@@ -108,6 +108,36 @@ test('ragdoll bursts hide the damaged meshes and emit once at each impact point'
     assert.deepEqual([...new Set(positions(blood).map(point => point.x))], [21, 25]);
     visuals.update([state], 0);
     assert.equal(blood.count, count);
+  } finally { visuals.dispose(); }
+});
+
+test('laser smoke rises and flying fragments keep spraying blood after the first burst', () => {
+  const visuals = new RagdollVisuals();
+  const parts = Object.fromEntries(['torso', 'head', 'leftUpperArm', 'leftForearm', 'rightUpperArm', 'rightForearm',
+    'leftThigh', 'leftShin', 'rightThigh', 'rightShin'].map(name => [name, { x: 0, y: 1, angle: 0 }]));
+  const state = { id: 5, outfit: 0, hit: true, hitAge: .4, parts, burstParts: ['head', 'torso'], partImpacts: [
+    { serial: 1, part: 'head', kind: 'laser', x: 10, y: 3, vx: 1, vy: 0, angle: 0 },
+    { serial: 2, part: 'torso', kind: 'rocket', x: 25, y: 1, vx: 10, vy: 6, angle: 0 },
+  ] };
+  try {
+    visuals.update([state], 0);
+    const particles = visuals.group.getObjectByName('ragdoll-blood');
+    const count = particles.count;
+    const color = new Color();
+    const smoke = positions(particles).flatMap((point, index) => {
+      particles.getColorAt(index, color);
+      return color.getHexString() === '19171b' ? [point] : [];
+    });
+    assert.ok(smoke.length > 0 && smoke.every(point => point.y === 3));
+    visuals.update([state], .05);
+    visuals.update([state], .05);
+    const moved = positions(particles);
+    assert.ok(particles.count > count);
+    assert.ok(moved.slice(count).some(point => point.x > 25));
+    assert.ok(moved.some((point, index) => {
+      particles.getColorAt(index, color);
+      return color.getHexString() === '19171b' && point.y > 3;
+    }));
   } finally { visuals.dispose(); }
 });
 

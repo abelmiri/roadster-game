@@ -246,7 +246,7 @@ test('successive direct shots burst each struck ragdoll part independently', () 
   const actor = new Ragdoll(world, { id: 0, siteId: 0, memberIndex: 0, groupSize: 1, x: 0, y: 0, outfit: 0 });
   const impact = { x: 0, y: 1.86, vx: 30, vy: 0, angle: 0 };
   try {
-    for (let shot = 0; shot < 4; shot++) actor.shoot(impact, 'head');
+    for (let shot = 0; shot < 2; shot++) actor.shoot(impact, 'head');
     actor.shoot(impact, 'head', false);
     actor.shoot(impact, 'leftForearm');
     assert.deepEqual(actor.snapshot(1).burstParts, []);
@@ -259,7 +259,7 @@ test('successive direct shots burst each struck ragdoll part independently', () 
     assert.equal(actor.bodies.leftForearm.isEnabled(), true);
 
     actor.shoot(impact, 'head');
-    for (let shot = 0; shot < 4; shot++) actor.shoot(impact, 'leftForearm');
+    for (let shot = 0; shot < 2; shot++) actor.shoot(impact, 'leftForearm');
     const snapshot = actor.snapshot(1);
     assert.deepEqual(snapshot.partImpacts.filter(event => event.kind === 'shot-burst').map(event => event.part),
       ['head', 'leftForearm']);
@@ -282,6 +282,30 @@ test('sustained fire through the equipped weapon can burst a ragdoll limb before
     assert.ok(game.car.translation().x < impact.x);
     assert.equal(game.ragdolls.get(spec.id).hasPart(impact.part), false);
   } finally { game.dispose(); }
+});
+
+test('rockets and missiles scatter the whole ragdoll while a laser bursts one part', () => {
+  const spec = { id: 12345, siteId: 0, memberIndex: 0, groupSize: 1, x: -28, y: roadHeight(-28), outfit: 0 };
+  for (const [weapon, kind] of [['rocket-launcher', 'rocket'], ['missile-launcher', 'rocket'], ['laser-gun', 'laser']]) {
+    const game = new GamePhysics(-50, { id: weapon, xp: 2800 });
+    const actor = new Ragdoll(game.world, spec);
+    game.ragdolls.set(spec.id, actor);
+    try {
+      let state;
+      for (let step = 0; step < 145 && !game.crashed; step++) {
+        game.step({ ...idle, fire: step > 30 });
+        state = actor.snapshot(1);
+        if (state?.partImpacts.length) break;
+      }
+      assert.ok(state?.partImpacts.length, weapon);
+      assert.equal(state.burstParts.length, kind === 'rocket' ? 10 : 1, weapon);
+      assert.ok(state.partImpacts.every(impact => impact.kind === kind), weapon);
+      if (kind === 'rocket') {
+        assert.ok(new Set(state.partImpacts.map(impact => impact.vx)).size > 1, weapon);
+        assert.ok(state.partImpacts.some(impact => impact.vy > 5), weapon);
+      }
+    } finally { game.dispose(); }
+  }
 });
 
 test('a rolling tire bursts the part pinned against the road', () => {

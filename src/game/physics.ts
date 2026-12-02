@@ -831,9 +831,15 @@ export class GamePhysics {
         const actor = this.ragdolls.get(Number(id));
         if (actor && RAGDOLL_PARTS.includes(partName as RagdollPartName)) {
           const part = partName as RagdollPartName;
-          actor.shoot({ x: hit?.x ?? target.x, y: hit?.y ?? target.y,
-            vx: hit?.vx ?? 0, vy: hit?.vy ?? 0, angle: Math.atan2(hit?.vy ?? 0, hit?.vx ?? 1) },
-          part, hit?.direct);
+          const impact = { x: hit.x, y: hit.y, vx: hit.vx, vy: hit.vy, angle: Math.atan2(hit.vy, hit.vx) };
+          if (hit.weapon === 'rocket-launcher' || hit.weapon === 'missile-launcher') {
+            actor.blast({ ...impact, x: hit.originX, y: hit.originY });
+            const prefix = `ragdoll-${id}:`;
+            for (const candidate of targets) if (candidate.kind === 'ragdoll' && candidate.id.startsWith(prefix)) {
+              candidate.health = 0;
+            }
+          } else if (hit.weapon === 'laser-gun') actor.laser(part, impact);
+          else actor.shoot(impact, part, hit.direct);
           target.health = actor.hasPart(part) ? 1 : 0;
           this.mannequinsShot.add(actor.spec.id);
           this.updateRagdollMissionMix();
