@@ -10,6 +10,10 @@ const notices: Record<string, MessageKey> = {
   room_closed: 'lanClosed', invalid_name: 'lanNameRequired', server_error: 'lanDiscoveryUnavailable',
 };
 
+function reachedGoal(drive: DriveState | null | undefined, target: number): boolean {
+  return Boolean(drive && !drive.crashed && target > 0 && drive.distance >= target);
+}
+
 export class LanLobby {
   private readonly dialog: HTMLDivElement;
   private readonly hud: HTMLElement;
@@ -46,6 +50,11 @@ export class LanLobby {
   }
 
   get isOpen(): boolean { return !this.dialog.hidden; }
+
+  get finished(): boolean {
+    const room = this.room;
+    return !!room && reachedGoal(room.players.find(player => player.id === this.id)?.drive, room.target);
+  }
 
   begin(name: string): void {
     this.name = name.trim().slice(0, 24) || t('lanGuest');
@@ -119,9 +128,13 @@ export class LanLobby {
       player.drive = data.drive;
       if (player.id !== this.id && player.connected) {
         const now = performance.now();
-        const motion = this.remoteDrives.get(player.id);
+        let motion = this.remoteDrives.get(player.id);
         if (motion) motion.push(data.drive, now);
-        else this.remoteDrives.set(player.id, new RemoteDrive(data.drive, now));
+        else {
+          motion = new RemoteDrive(data.drive, now);
+          this.remoteDrives.set(player.id, motion);
+        }
+        if (reachedGoal(data.drive, this.room.target)) motion.stop();
       }
       if (this.isOpen || !this.hud.hidden) this.renderPlayers('lan-standing', this.hudPlayers(this.room.players), true);
       return;
@@ -178,14 +191,15 @@ export class LanLobby {
   }
 
   drive(state: DriveState, now: number): void {
-    if (this.room?.phase !== 'racing' || this.sentCrash || (!state.crashed && now - this.lastDriveAt < DRIVE_INTERVAL_MS)) return;
+    if (this.room?.phase !== 'racing' || this.sentCrash || this.finished ||
+      (!state.crashed && now - this.lastDriveAt < DRIVE_INTERVAL_MS)) return;
     if (this.send({ type: 'drive', round: this.room.round, ...state })) {
       this.lastDriveAt = now;
       this.sentCrash = state.crashed;
     }
   }
 
-  updateClock(now: number, crashed: boolean): void {
+  updateClock(now: number, crashed: boolean, spectated?: RoomPlayer): void {
     const room = this.room;
     if (!room || this.hud.hidden) return;
     const countdown = room.phase === 'countdown';
@@ -195,8 +209,13 @@ export class LanLobby {
       : t('lanRaceClock', { minutes: formatNumber(Math.floor(seconds / 60)), seconds: formatNumber(seconds % 60, 2) });
     this.element('lan-clock').hidden = countdown || room.target === 0;
     if (!countdown) this.text('lan-clock', timer);
-    this.notice.hidden = !countdown && !crashed;
-    if (!this.notice.hidden) this.text('lan-race-notice', countdown ? timer : t('lanEliminated'));
+    const finished = this.finished;
+    this.notice.hidden = !countdown && !crashed && !finished;
+    if (this.notice.hidden) return;
+    this.notice.dataset.phase = countdown ? 'countdown' : 'spectating';
+    const outcome = finished ? t(room.winner === this.id ? 'lanFirstPlace' : 'lanFinished') : t('lanEliminated');
+    this.text('lan-race-notice', countdown ? timer :
+      spectated ? `${outcome} · ${t('lanSpectating', { name: spectated.name })}` : outcome);
   }
 
   updateLanguage(): void {
@@ -223,7 +242,7 @@ export class LanLobby {
         if (player.drive && !this.remoteDrives.has(player.id)) {
           this.remoteDrives.set(player.id, new RemoteDrive(player.drive, this.receivedAt));
         }
-        if (room.phase === 'results') this.remoteDrives.get(player.id)?.stop();
+        if (room.phase === 'results' || reachedGoal(player.drive, room.target)) this.remoteDrives.get(player.id)?.stop();
       }
       for (const id of this.remoteDrives.keys()) {
         if (!activeIds.has(id)) this.remoteDrives.delete(id);
@@ -252,13 +271,16 @@ export class LanLobby {
   }
 
   private rank(players: RoomPlayer[]): RoomPlayer[] {
-    return [...players].sort((a, b) => (b.drive?.distance ?? 0) - (a.drive?.distance ?? 0));
+    const winner = this.room?.winner;
+    return [...players].sort((a, b) => Number(b.id === winner) - Number(a.id === winner) ||
+      (b.drive?.distance ?? 0) - (a.drive?.distance ?? 0));
   }
 
   spectatorTarget(): RoomPlayer | undefined {
-    if (!this.room) return;
-    return this.rank(this.room.players).find(player =>
-      player.id !== this.id && player.connected && player.drive && !player.drive.crashed);
+    const room = this.room;
+    if (room?.phase !== 'racing') return;
+    return this.rank(room.players).find(player => player.id !== this.id && player.connected &&
+      player.drive && !player.drive.crashed && !reachedGoal(player.drive, room.target));
   }
 
   private hudPlayers(players: RoomPlayer[]): RoomPlayer[] {
@@ -356,7 +378,8 @@ export class LanLobby {
         row.append(document.createElement('bdi'), document.createElement('span'));
       }
       const detail = [player.id === this.id ? t('lanYou') : '', player.id === host ? t('lanHost') : '',
-        !player.connected ? t('lanDisconnected') : player.drive?.crashed ? t('lanCrashed') : ''].filter(Boolean).join(' · ');
+        !player.connected ? t('lanDisconnected') : player.drive?.crashed ? t('lanCrashed') :
+          reachedGoal(player.drive, this.room?.target ?? 0) ? t('lanFinished') : ''].filter(Boolean).join(' · ');
       row.children[0].textContent = player.name + (detail ? ` · ${detail}` : '');
       row.children[1].textContent = showDistance ? `${formatNumber(Math.floor(player.drive?.distance ?? 0))} ${t('meter')}` : '';
       row.style.setProperty('--lan-paint', carPaintPalette(player.paint).base);

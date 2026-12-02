@@ -1291,7 +1291,7 @@ function jumpDown(source: string): void {
   if (held.jump.has(source)) return;
   held.jump.add(source);
   if (race) {
-    if (lan.room?.phase === 'racing' && !race.physics.crashed) jumpQueued = true;
+    if (lan.room?.phase === 'racing' && !race.physics.crashed && !lan.finished) jumpQueued = true;
     return;
   }
   if (status === 'ready' || status === 'crashed' || status === 'paused') {
@@ -1992,7 +1992,9 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
   const game = active.physics;
   const step = game.fixedStep;
   const racing = room.phase === 'racing';
-  if (racing) {
+  const finished = lan.finished;
+  const atFinishLine = (): boolean => room.target > 0 && !game.crashed && game.distance >= room.target;
+  if (racing && !finished && !atFinishLine()) {
     active.accumulator = Math.min(active.accumulator + delta, .15);
     while (active.accumulator >= step) {
       if (game.crashed) game.stepWreck();
@@ -2006,14 +2008,19 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
         if (game.crashed) { clearHeld(); audio.play('crash'); }
       }
       active.accumulator -= step;
+      if (atFinishLine()) {
+        clearHeld();
+        break;
+      }
     }
   }
-  const snapshot = game.snapshot(racing ? active.accumulator / step : room.phase === 'results' ? 1 : 0);
+  const stopped = finished || atFinishLine();
+  const snapshot = game.snapshot(stopped || room.phase === 'results' ? 1 : racing ? active.accumulator / step : 0);
   const drive = lanDriveState(snapshot);
   lan.drive(drive, now);
-  lan.updateClock(now, snapshot.crashed);
+  const target = snapshot.crashed || finished ? lan.spectatorTarget() : undefined;
+  lan.updateClock(now, snapshot.crashed, target);
   if (visuals && showGameScene()) {
-    const target = snapshot.crashed ? lan.spectatorTarget() : undefined;
     const spectatedPlayer = target && lan.renderRival(target, now);
     const viewX = spectatedPlayer?.drive?.car.x ?? drive.car.x;
     const distanceFromView = (member: LanRoom['players'][number]): number =>
@@ -2030,7 +2037,7 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
     visuals.updateRivals(nearby);
     visuals.render(snapshot, game, racing ? delta : 0, racing, false, delta, 0, spectatedPlayer);
   }
-  audio.update(snapshot, racing && !snapshot.crashed);
+  audio.update(snapshot, racing && !snapshot.crashed && !stopped);
   active.district = Math.min(2, Math.floor(snapshot.distance / 360));
   if (now - lastHudFrame >= 1000 / 30) {
     updateHud(snapshot);

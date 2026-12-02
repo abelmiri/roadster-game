@@ -132,6 +132,10 @@ html[lang=fa] .online-players-heading { letter-spacing: 0; }
   pointer-events: none;
 }
 
+.lan-race-notice[data-phase="spectating"] {
+  top: max(42px, 12%);
+}
+
 .is-lan-race :is(#settings-controls, #pause-button, #distance-rewards, #mission-tracker, .experience-panel,
   #mission-toast, #xp-toast, #coin-toast, #box-toast, .hud-stat:has(#best), .hud-divider,
   .keyboard-guide > span:has([data-i18n="selectWeapon"]), .keyboard-guide > span:has([data-i18n="armory"])) { display: none; }

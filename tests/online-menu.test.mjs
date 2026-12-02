@@ -96,6 +96,30 @@ const driveAt = (x, angle = 0, crashed = false) => ({
   distance: x, crashed,
 });
 
+test('a winner watches the leading active rival and switches as drivers finish or leave', () => {
+  const { lobby, element, socket } = setup();
+  const racers = [1000, 900, 850, 800].map((distance, index) => ({
+    ...player(index + 1), paint: 'white', connected: true, drive: driveAt(distance),
+  }));
+  const room = { type: 'room', phase: 'racing', code: 'TEST', round: 1, host: 1, target: 1000,
+    winner: 1, players: racers, serverTime: 0, endsAt: 180000 };
+  socket.emit(room);
+  assert.equal(lobby.finished, true);
+  assert.equal(lobby.spectatorTarget().id, 2);
+  lobby.updateClock(0, false, lobby.spectatorTarget());
+  assert.equal(element('lan-race-notice').textContent, 'You finished first · Watching Driver 2');
+
+  socket.emit({ type: 'drive', round: 1, id: 2, drive: driveAt(1000) }, 100);
+  assert.equal(lobby.spectatorTarget().id, 3);
+  racers[1].drive = driveAt(1000);
+  racers[2].connected = false;
+  socket.emit(room, 150);
+  assert.equal(lobby.spectatorTarget().id, 4);
+  socket.emit({ ...room, phase: 'results' });
+  assert.equal(lobby.spectatorTarget(), undefined);
+  assert.equal(lobby.isOpen, true);
+});
+
 function setupRace() {
   const { lobby, socket } = setup();
   const room = { type: 'room', phase: 'racing', code: 'TEST', round: 1, host: 1,
