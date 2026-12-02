@@ -224,6 +224,23 @@ test('grouped ragdolls keep distinct, gently animated standing poses with joined
   }
 });
 
+test('debris bounds follow displaced limbs and refresh before each physics step', () => {
+  const world = new RAPIER.World({ x: 0, y: -20 });
+  const actor = new Ragdoll(world, { id: 0, siteId: 0, memberIndex: 0, groupSize: 1, x: 0, y: 0, outfit: 0 });
+  try {
+    assert.equal(actor.debrisContact(11.6, 4, 12.4, 4, .08), null);
+    actor.wake();
+    actor.bodies.head.setTranslation({ x: 12, y: 4 }, true);
+    actor.beforeStep(FIXED_STEP);
+    assert.equal(actor.debrisContact(11.6, 4, 12.4, 4, .08), 'head');
+    assert.equal(actor.debrisContact(11.6, 4.5, 12.4, 4.5, .08), null);
+    actor.bodies.head.setTranslation({ x: -12, y: 4 }, true);
+    actor.beforeStep(FIXED_STEP);
+    assert.equal(actor.debrisContact(11.6, 4, 12.4, 4, .08), null);
+    assert.equal(actor.debrisContact(-12.4, 4, -11.6, 4, .08), 'head');
+  } finally { actor.dispose(); world.free(); }
+});
+
 test('launched ragdoll parts collide with a floor and a solid obstacle', () => {
   const world = new RAPIER.World({ x: 0, y: -20 });
   world.timestep = FIXED_STEP;

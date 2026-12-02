@@ -162,7 +162,6 @@ export class GameVisuals {
   private readonly debris = new ObstacleDebris();
   private readonly sparks = new ImpactSparks();
   private readonly blur = new BackdropBlur();
-  private readonly slowMotion = new SlowMotionEffect();
   private readonly police = new PoliceVisual();
   private readonly policeWreck = new PoliceVisual(true);
   private readonly policeSmoke = new CarSmoke();
@@ -195,6 +194,7 @@ export class GameVisuals {
   private renderWidth = 0;
   private renderHeight = 0;
   private readonly mobileGpu = window.matchMedia('(pointer: coarse)').matches;
+  private readonly slowMotion = new SlowMotionEffect(this.mobileGpu ? .7 : .8);
 
   constructor(private readonly host: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });

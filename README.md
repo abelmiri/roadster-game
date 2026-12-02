@@ -124,7 +124,8 @@ Every paid weapon purchase, weapon upgrade, vehicle purchase, shared vehicle upg
 
 ## Project structure
 
-- `src/main.ts` wires game startup, input, and menus together. `src/ui/gameShell.ts` defines the game HUD and dialog markup.
+- `src/main.ts` owns startup, input, the game loop, and the HUD and menu lifecycle. `src/ui/gameShell.ts` defines the HUD and dialog markup.
+- `src/backend.ts` handles accounts and cloud saves. `src/lan/` handles lobby state, race messages, and remote players.
 - `src/game/track.ts` generates deterministic road chunks, gaps, hazards, and district progress. Rendering and physics share its road profile.
 - `src/game/pursuit.ts` controls the police warning, chase distance, and boost escape timing.
 - `src/game/policeWreck.ts` simulates the destroyed patrol's independent body and wheels.
@@ -133,6 +134,7 @@ Every paid weapon purchase, weapon upgrade, vehicle purchase, shared vehicle upg
 - `src/game/playerProgress.ts` persists records, pending record names, coins, weapon ownership, and vehicle/weapon upgrades, migrates legacy best scores, and deduplicates run rewards and purchases. `src/progress.css` styles the wallet, prices, garage tabs, and record dialog.
 - `src/game/carUpgrades.ts` defines the three four-level vehicle upgrade tracks, their prices, and shared stat multipliers. `src/game/armorParts.ts` shares the four reference silhouettes between the garage preview and in-game armor; `carArmor.ts` attaches and drops the matching 3D plates, and `carGarageIcon.ts` draws the four matching previews. `carModels.ts` defines saved model IDs and roof offsets; `vehicleModels.ts` builds the new sedan and hatchback shells with the existing open fenders and jet positions.
 - `src/game/physics.ts` owns the fixed-step Rapier simulation, controls, and collision rules.
+- `src/game/ragdoll.ts` simulates articulated mannequins. `debrisShards.ts` handles the gameplay fragments that can hit them, and `obstacleBreak.ts` shares launch parameters with the visual fragments.
 - `src/game/wheelContact.ts` integrates independent tire contacts, suspension forces, impact energy loss, chassis momentum, and finite road suction.
 - `src/game/damage.ts` controls health, temporary protection, damage stages, hit stop, and the wreck time scale.
 - `src/game/carBodyDamage.ts` deforms the body and adds progressive dents, panel fractures, and broken glass only on damage transitions.
@@ -151,10 +153,10 @@ Every paid weapon purchase, weapon upgrade, vehicle purchase, shared vehicle upg
 - `src/game/impactCamera.ts` widens the ordinary view by 20% and frames nonfatal car collisions with a temporary 1.7× zoom. The game-over scene holds a 1.5× zoom on the captured fatal position. Camera motion continues through hit stop, respects manual pause, and resets on restart; bullet impacts and later wreck contacts cannot retarget the final shot.
 - `src/game/drivingCamera.ts` smoothly widens the driving view at high speed and anticipates tall jumps, lifting the framing to keep both the car and road visible. It eases back after slowing or landing, preserves loop framing, pauses with gameplay, and holds its base view throughout the fatal crash transition.
 - `src/game/backdropBlur.ts` softly blurs the half-resolution city and adds slow, theme-colored atmospheric haze before drawing the sharp road, car, hazards, police, and loops.
+- `src/game/slowMotionEffect.ts` composites hit stop and slow motion at display resolution using a smaller, single-sample scene target.
 - `src/game/policeVisual.ts` draws the original patrol car and alternating red/blue beacons.
 - `src/game/weapons.ts` defines eight XP unlocks, per-run ammunition, turret rotation, projectiles, targeting, and combat hits.
 - `src/game/weaponVisual.ts` draws the eight roof turrets and pooled projectile/impact effects; `weaponIcon.ts` supplies armory silhouettes.
-- `src/main.ts` owns the game loop, input, overlays, HUD, pause, and local best score.
 - `src/mobile.css` compacts mobile menus and headers, stacks health with XP, and puts ammunition and boost rings on the editable touch buttons.
 - `src/game/hudFeedback.ts` animates changes to HUD values, smooths speed digits, and bounds animation work per indicator; `src/hud.css` contains the 1.25× indicator sizing and responsive meter styling.
 - `src/i18n.ts` contains both languages and localized number formatting.
@@ -162,6 +164,8 @@ Every paid weapon purchase, weapon upgrade, vehicle purchase, shared vehicle upg
 The interface loads first, followed by parallel loading of the renderer and physics engine. Signed-in cloud restore runs alongside those loads. Audio initializes on first interaction, and the galaxy texture is generated the first time the Moon map opens.
 
 The game runs at a fixed 120 Hz physics step and interpolates the visible car between steps. The backdrop renders separately at half resolution for the city blur. The initial pixel budget is 2.4 million on desktop and 1.2 million on touch devices, with lower budgets after sustained slow frames. Camera projection updates are skipped when unchanged. The HUD only writes changed values; the fixed-step loop checks lightweight impact state instead of building extra render snapshots. Contact samples reuse storage and sample height/slope together, and unloaded suspension stops skip redundant solver passes. Hit stops and speed recovery use wall-clock time independently of the capped simulation timestep. The recovery curve is integrated analytically for consistent timing at different refresh rates; manual pause preserves freeze, recovery, and protection time. The impact pose is held until the first resumed physics step to avoid a backward interpolation jump.
+
+Car contacts, mannequin impulses, and projectile damage resolve within the same simulation step. A swept bounds check filters distant targets before the precise projectile and shard tests. Sparks, fragments, and mannequin particles upload only the live instances. During hit stop and slow motion, the scene target uses 80% of the drawing buffer dimensions on desktop and 70% on touch devices. The color grading and speed lines still composite at full resolution.
 
 Ordinary camera framing places its center 32.4% of the viewport width ahead of the car, increasing the previous look-ahead offset by 20% to show more upcoming road. Loop framing and the final crash focus keep their dedicated targets. The extended ground prevents its lower boundary appearing in the wider view while retaining real gaps. Subtle stone grain, fractures, and strata are generated in the material without texture uploads. Drifting haze softens the city colors and contrast in the existing background pass; gameplay objects are drawn afterward and stay clear.
 

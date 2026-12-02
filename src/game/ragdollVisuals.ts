@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { RagdollSnapshot } from './ragdoll';
 import { RAGDOLL_PARTS, type RagdollPartName } from './ragdollParts';
 import { RAGDOLL_OUTFIT_COUNT } from './track';
+import { uploadActiveInstances } from './activeInstances';
 
 interface RagdollView {
   group: THREE.Group;
@@ -18,6 +19,7 @@ interface BloodParticle { age: number; x: number; y: number; vx: number; vy: num
 export class RagdollVisuals {
   readonly group = new THREE.Group();
   private readonly views = new Map<number, RagdollView>();
+  private readonly visibleIds = new Set<number>();
   private readonly torso = new THREE.CapsuleGeometry(.19, .68, 5, 10);
   private readonly head = new THREE.SphereGeometry(.21, 12, 8);
   private readonly upperArm = new THREE.CapsuleGeometry(.09, .28, 5, 8);
@@ -38,6 +40,7 @@ export class RagdollVisuals {
   private readonly hornMaterial = new THREE.MeshStandardMaterial({ color: '#f5f3f0', roughness: .7 });
   private readonly eyeGeometry = new THREE.SphereGeometry(.045, 10, 8);
   private readonly eyeMaterial = new THREE.MeshBasicMaterial({ color: '#0d1013' });
+  private readonly flashGeometry = new THREE.RingGeometry(.37, .46, 24);
   private readonly bloodGeometry = new THREE.SphereGeometry(1, 5, 4);
   private readonly bloodMaterial = new THREE.MeshBasicMaterial({ color: '#c51e35', transparent: true, opacity: .95,
     depthWrite: false });
@@ -51,7 +54,7 @@ export class RagdollVisuals {
     this.blood.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.blood.frustumCulled = false;
     this.blood.renderOrder = 4;
-    this.group.add(this.blood);
+    this.blood.count = 0;
   }
 
   private materialFor(name: RagdollPartName, outfit: number): THREE.MeshStandardMaterial {
@@ -85,7 +88,7 @@ export class RagdollVisuals {
     rightEye.position.set(.08, .02, .17);
     alienFeatures.push(leftHorn, rightHorn, leftEye, rightEye);
     for (const feature of alienFeatures) { feature.visible = this.isMoon; parts.head.add(feature); }
-    const flash = new THREE.Mesh(new THREE.RingGeometry(.37, .46, 24),
+    const flash = new THREE.Mesh(this.flashGeometry,
       new THREE.MeshBasicMaterial({ color: '#fff0a7', transparent: true, depthWrite: false }));
     flash.visible = false;
     flash.position.z = 1.5;
@@ -107,9 +110,10 @@ export class RagdollVisuals {
   }
 
   update(states: readonly RagdollSnapshot[], delta = 1 / 60): void {
-    const visible = new Set<number>();
+    this.visibleIds.clear();
+    let newBlood = false;
     for (const state of states) {
-      visible.add(state.id);
+      this.visibleIds.add(state.id);
       const view = this.views.get(state.id) ?? this.create(state.id, state.outfit);
       for (const name of RAGDOLL_PARTS) {
         const pose = state.parts[name];
@@ -120,12 +124,14 @@ export class RagdollVisuals {
       const flashAge = state.hit ? state.hitAge : Infinity;
       const newShots = Math.min(5, Math.max(0, state.shotSerial - view.shotSerial));
       view.shotSerial = state.shotSerial;
+      if (newShots > 0) newBlood = true;
+      const direction = newShots > 0 ? Math.atan2(state.hitVy, state.hitVx) + Math.PI : 0;
       for (let shot = 0; shot < newShots; shot++) {
         const count = 14;
         for (let index = 0; index < count; index++) {
           const particle = this.bloodParticles[this.bloodCursor];
           this.bloodCursor = (this.bloodCursor + 1) % this.bloodParticles.length;
-          const angle = Math.atan2(state.hitVy, state.hitVx) + Math.PI + (index / count - .5) * 1.75;
+          const angle = direction + (index / count - .5) * 1.75;
           const speed = 2.8 + ((index * 37 + state.id * 19) % 17) * .22;
           particle.age = 0;
           particle.x = state.hitX; particle.y = state.hitY;
@@ -143,20 +149,22 @@ export class RagdollVisuals {
       }
     }
     for (const [id, view] of this.views) {
-      if (visible.has(id)) continue;
-      view.flash.geometry.dispose();
+      if (this.visibleIds.has(id)) continue;
       view.flash.material.dispose();
       view.group.removeFromParent();
       this.views.delete(id);
     }
+    const dt = Math.min(Math.max(delta, 0), .06);
+    if (!newBlood && (!dt || !this.blood.count)) return;
+    const drag = Math.exp(-2 * dt);
     let bloodCount = 0;
     for (const particle of this.bloodParticles) {
       if (particle.age >= .58) continue;
-      const dt = Math.min(Math.max(delta, 0), .06);
       particle.age += dt;
+      if (particle.age >= .58) continue;
       particle.vy -= 9 * dt;
       particle.x += particle.vx * dt; particle.y += particle.vy * dt;
-      particle.vx *= Math.exp(-2 * dt);
+      particle.vx *= drag;
       const fade = Math.max(0, 1 - particle.age / .58);
       this.transform.position.set(particle.x, particle.y, 1.68);
       this.transform.scale.setScalar(particle.size * fade);
@@ -164,16 +172,19 @@ export class RagdollVisuals {
       this.blood.setMatrixAt(bloodCount++, this.transform.matrix);
     }
     this.blood.count = bloodCount;
-    if (bloodCount) this.blood.instanceMatrix.needsUpdate = true;
+    if (bloodCount) {
+      if (!this.blood.parent) this.group.add(this.blood);
+      uploadActiveInstances(this.blood.instanceMatrix, bloodCount);
+    } else this.blood.removeFromParent();
   }
 
   dispose(): void {
     this.update([]);
     for (const geometry of [this.torso, this.head, this.upperArm, this.forearm, this.thigh, this.shin,
-      this.hornGeometry, this.eyeGeometry]) geometry.dispose();
+      this.hornGeometry, this.eyeGeometry, this.flashGeometry]) geometry.dispose();
     for (const material of [...this.shirts, ...this.suits, this.skin, this.pants, this.lowerPants,
       this.hornMaterial, this.eyeMaterial]) material.dispose();
-    this.bloodGeometry.dispose(); this.bloodMaterial.dispose();
+    this.blood.dispose(); this.bloodGeometry.dispose(); this.bloodMaterial.dispose();
     this.group.removeFromParent();
   }
 }

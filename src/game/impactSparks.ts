@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { hash, roadHeight, roadSlope } from './track';
+import { uploadActiveInstances } from './activeInstances';
 
 export interface SparkEvent {
   serial: number; x: number; y: number; vx: number; vy: number; strength: number; age: number;
@@ -49,6 +50,7 @@ export class ImpactSparks {
 
   constructor() {
     this.geometry.setAttribute('sparkHeat', this.heat);
+    this.heat.setUsage(THREE.DynamicDrawUsage);
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, CAPACITY);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
@@ -132,7 +134,10 @@ export class ImpactSparks {
       count++;
     }
     this.mesh.count = count;
-    if (count) { this.mesh.instanceMatrix.needsUpdate = true; this.heat.needsUpdate = true; }
+    if (count) {
+      uploadActiveInstances(this.mesh.instanceMatrix, count);
+      uploadActiveInstances(this.heat, count);
+    }
   }
 
   get activeCount(): number { return this.mesh.count; }

@@ -189,15 +189,16 @@ export class VehicleWeapon {
     const mountHeight = WEAPON_MOUNT.y + WEAPON_MOUNT.pivotY + this.mountLift;
     const mountX = pose.x + WEAPON_MOUNT.x * c - mountHeight * s;
     const mountY = pose.y + WEAPON_MOUNT.x * s + mountHeight * c;
+    const availableRange = spec.range + Math.max(0, forwardSpeed * this.direction) * .6;
+    const distanceSquared = (target: CombatTarget): number => (target.x - mountX) ** 2 + (target.y - mountY) ** 2;
     const sight: Projectile = { id: -1, weapon: this.id, upgradeLevel: level, x: mountX, y: mountY,
       previousX: mountX, previousY: mountY, vx: 0, vy: 0, age: 0, lifetime: 0, distance: 0, range: spec.range };
     const aimed = targets.filter(target => {
       const dx = target.x - mountX; const dy = target.y - mountY;
       const forward = (dx * c + dy * s) * this.direction;
       const elevationRange = target.kind === 'box' ? .9 : .5;
-      const availableRange = spec.range + Math.max(0, forwardSpeed * this.direction) * .6;
       return target.health > 0 && forward > 2 && forward < availableRange && Math.abs(-dx * s + dy * c) < forward * elevationRange + .5;
-    }).sort((a, b) => Math.hypot(a.x - mountX, a.y - mountY) - Math.hypot(b.x - mountX, b.y - mountY))
+    }).sort((a, b) => distanceSquared(a) - distanceSquared(b))
       .find(target => this.sweep(sight, target.x - mountX, target.y - mountY, targets, floorHeight).target?.id === target.id);
     let aimX = aimed ? aimed.x - mountX : 0;
     let aimY = aimed ? aimed.y - mountY : 0;
@@ -238,7 +239,7 @@ export class VehicleWeapon {
         const angle = pose.angle + (this.direction === 1 ? this.pitch : Math.PI - this.pitch) + (i - (count - 1) / 2) * .016;
         const ux = Math.cos(angle); const uy = Math.sin(angle);
         const x = mountX + ux * spec.muzzle; const y = mountY + uy * spec.muzzle;
-        const range = spec.range + Math.max(0, forwardSpeed * this.direction) * .6;
+        const range = availableRange;
         const shot: Projectile = { id: ++this.serial, weapon: this.id, upgradeLevel: level, x, y, previousX: x, previousY: y,
           vx: ux * launchSpeed + pose.vx, vy: uy * launchSpeed + pose.vy,
           age: 0, lifetime: this.id === 'laser-gun' ? .075 : 2.4, distance: 0, range,
@@ -292,8 +293,11 @@ export class VehicleWeapon {
   private sweep(shot: Projectile, dx: number, dy: number, targets: CombatTarget[], floor: (x: number) => number): { t: number; target: CombatTarget | null } {
     let t = 1; let first: CombatTarget | null = null;
     const radius = weaponSpec(shot.weapon).radius;
+    const left = shot.x + Math.min(0, dx) - radius, right = shot.x + Math.max(0, dx) + radius;
+    const bottom = shot.y + Math.min(0, dy) - radius, top = shot.y + Math.max(0, dy) + radius;
     for (const target of targets) {
-      if (target.health <= 0) continue;
+      if (target.health <= 0 || target.x + target.radius < left || target.x - target.radius > right ||
+          target.y + target.radius < bottom || target.y - target.radius > top) continue;
       const hit = intersection(shot.x, shot.y, dx, dy, target, radius);
       if (hit !== null && hit <= t) { t = hit; first = target; }
     }
@@ -317,8 +321,9 @@ export class VehicleWeapon {
   private damage(target: CombatTarget, amount: number, spec: WeaponSpec, x: number, y: number,
     vx: number, vy: number, targets: CombatTarget[], onDamage: (target: CombatTarget, damage: number, impact?: { x: number; y: number; vx: number; vy: number }) => void,
     onImpact: (impact: WeaponImpact) => void): void {
-    for (const victim of targets) {
-      if (victim.health <= 0 || (victim !== target && (!spec.splash || Math.hypot(victim.x - x, victim.y - y) > spec.splash + victim.radius))) continue;
+    for (const victim of spec.splash ? targets : [target]) {
+      if (victim.health <= 0 || (victim !== target &&
+          (victim.x - x) ** 2 + (victim.y - y) ** 2 > (spec.splash + victim.radius) ** 2)) continue;
       const dealt = victim === target ? amount : Math.max(1, Math.round(amount * .6));
       const remaining = victim.health - dealt;
       victim.health = remaining <= 1e-9 ? 0 : remaining;

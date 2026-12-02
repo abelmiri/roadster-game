@@ -2,10 +2,10 @@ import * as THREE from 'three';
 
 /** Full-screen grade for hit stop and slow motion: streaked edges around the
  * focus, chromatic split, cool desaturation, vignette and crawling speed lines.
- * The scene only takes this extra pass while the effect is visible; an 8-bit
- * sRGB target with light MSAA keeps its bandwidth low on mobile GPUs. */
+ * During the effect, the scene is rendered into a smaller single-sample
+ * target. The grading shader upscales it to the full presentation size. */
 export class SlowMotionEffect {
-  readonly target = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace, samples: 2 });
+  readonly target = new THREE.WebGLRenderTarget(1, 1, { colorSpace: THREE.SRGBColorSpace });
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.Camera();
   private readonly material = new THREE.ShaderMaterial({
@@ -15,7 +15,7 @@ export class SlowMotionEffect {
     vertexShader: 'varying vec2 vUv; void main(){vUv=uv;gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader: `uniform sampler2D frame; uniform float amount; uniform vec2 focus;
       uniform float aspect; uniform float time; uniform vec2 resolution; varying vec2 vUv;
-      float hash(float n){return fract(sin(n)*43758.5453);}
+      float hash(float n){n=fract(n*.1031); n*=n+33.33; return fract(n*(n+n));}
       void main(){
         vec2 delta=vUv-focus;
         float dist=length(vec2(delta.x*aspect,delta.y));
@@ -28,10 +28,10 @@ export class SlowMotionEffect {
           // The outer taps carry the chromatic split, so it costs no extra fetches.
           vec2 streak=delta*vec2(1.,.4)*amount*.077*edge;
           vec2 split=delta*amount*.01*edge;
-          vec3 near=texture2D(frame,vUv).rgb+texture2D(frame,vUv-streak*.33).rgb;
+          vec3 near=texture2D(frame,vUv-streak*.16).rgb;
           vec3 far=texture2D(frame,vUv-streak*.67+split).rgb*vec3(1.,.5,0.)
             +texture2D(frame,vUv-streak-split).rgb*vec3(0.,.5,1.);
-          c=near*.3+far*.4;
+          c=near*.6+far*.4;
         }
         float luma=dot(c,vec3(.2126,.7152,.0722));
         c=mix(vec3(luma),c,1.-amount*.3);
@@ -58,7 +58,7 @@ export class SlowMotionEffect {
   private readonly projected = new THREE.Vector3();
   private level = 0;
 
-  constructor() { this.scene.add(this.quad); }
+  constructor(private readonly sceneScale = .8) { this.scene.add(this.quad); }
 
   /** Eases toward the requested strength in wall time, quickly in and gently out. */
   update(strength: number, wallDelta: number): boolean {
@@ -71,7 +71,8 @@ export class SlowMotionEffect {
 
   resize(renderer: THREE.WebGLRenderer): void {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    this.target.setSize(Math.max(1, size.x), Math.max(1, size.y));
+    this.target.setSize(Math.max(1, Math.round(size.x * this.sceneScale)),
+      Math.max(1, Math.round(size.y * this.sceneScale)));
     this.material.uniforms.resolution.value.copy(size);
     this.material.uniforms.aspect.value = size.x / Math.max(1, size.y);
   }

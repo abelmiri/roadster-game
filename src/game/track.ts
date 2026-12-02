@@ -151,7 +151,7 @@ export function rampAt(x: number): RampProfile | undefined {
 
 /** C1-continuous climb, short convex crest, and a gentle return to the road.
  * The tires launch naturally as the road falls away beneath their momentum. */
-function sampleRamp(x: number, result: RoadSample): void {
+function sampleRamp(x: number, result: RoadSample, withSlope: boolean): void {
   const ramp = rampAt(x);
   if (!ramp) return;
   const dx = x - ramp.start;
@@ -160,22 +160,22 @@ function sampleRamp(x: number, result: RoadSample): void {
   const u = dx / RAMP_LENGTH;
   result.height = (2 * u ** 3 - 3 * u * u + 1) * ramp.baseStart + (u ** 3 - 2 * u * u + u) * RAMP_LENGTH * ramp.slopeStart +
     (-2 * u ** 3 + 3 * u * u) * ramp.baseEnd + (u ** 3 - u * u) * RAMP_LENGTH * ramp.slopeEnd;
-  result.slope = (6 * u * u - 6 * u) * (ramp.baseStart - ramp.baseEnd) / RAMP_LENGTH +
+  if (withSlope) result.slope = (6 * u * u - 6 * u) * (ramp.baseStart - ramp.baseEnd) / RAMP_LENGTH +
     (3 * u * u - 4 * u + 1) * ramp.slopeStart + (3 * u * u - 2 * u) * ramp.slopeEnd;
   if (dx <= RAMP_RUN_UP) {
     const t = dx / RAMP_RUN_UP;
     result.height += ramp.rise * t * t;
-    result.slope += 2 * ramp.rise * t / RAMP_RUN_UP;
+    if (withSlope) result.slope += 2 * ramp.rise * t / RAMP_RUN_UP;
   } else if (dx < RAMP_RUN_UP + RAMP_CREST) {
     const t = (dx - RAMP_RUN_UP) / RAMP_CREST;
     const up = 2 * ramp.rise / RAMP_RUN_UP;
     const down = -2 * ramp.rise / RAMP_DESCENT;
     result.height += ramp.rise + RAMP_CREST * (up * (t ** 3 - 2 * t * t + t) + down * (t ** 3 - t * t));
-    result.slope += up * (3 * t * t - 4 * t + 1) + down * (3 * t * t - 2 * t);
+    if (withSlope) result.slope += up * (3 * t * t - 4 * t + 1) + down * (3 * t * t - 2 * t);
   } else {
     const t = (ramp.end - x) / RAMP_DESCENT;
     result.height += ramp.rise * t * t;
-    result.slope -= 2 * ramp.rise * t / RAMP_DESCENT;
+    if (withSlope) result.slope -= 2 * ramp.rise * t / RAMP_DESCENT;
   }
 }
 
@@ -232,29 +232,37 @@ const baseSlope = (x: number): number => {
 
 export interface RoadSample { height: number; slope: number }
 
-/** Shared allocation-free sample for suspension contacts. */
-export function sampleRoad(x: number, result: RoadSample): void {
+function sampleRoadProfile(x: number, result: RoadSample, withSlope: boolean): void {
   if (x < 0) { result.height = baseHeight(0); result.slope = 0; return; }
   if (x - 17 < loopTrimX) { loops.length = 0; lastLoop = undefined; loopTrimX = -Infinity; }
   ensureLoops(x + 17);
   const loop = loops[firstLoopAt(x - 17)];
   const height = baseHeight(x);
-  const slope = baseSlope(x);
   if (!loop || loop.entryX > x + 17) {
-    result.height = height; result.slope = slope;
-    sampleRamp(x, result);
+    result.height = height;
+    if (withSlope) result.slope = baseSlope(x);
+    sampleRamp(x, result, withSlope);
     return;
   }
   const dx = x - loop.entryX;
   const a = Math.abs(dx);
   const t = Math.max(0, Math.min(1, (a - 8) / 9));
   const weight = 1 - t * t * (3 - 2 * t);
-  const derivative = a <= 8 ? 0 : -6 * t * (1 - t) * Math.sign(dx) / 9;
   const entrySlope = baseSlope(loop.entryX);
   const line = baseHeight(loop.entryX) + entrySlope * dx;
   result.height = height + weight * (line - height);
-  result.slope = slope + weight * (entrySlope - slope) + derivative * (line - height);
+  if (withSlope) {
+    const slope = baseSlope(x);
+    const derivative = a <= 8 ? 0 : -6 * t * (1 - t) * Math.sign(dx) / 9;
+    result.slope = slope + weight * (entrySlope - slope) + derivative * (line - height);
+  }
 }
+
+/** Shared allocation-free height and slope sample for suspension contacts. */
+export function sampleRoad(x: number, result: RoadSample): void {
+  sampleRoadProfile(x, result, true);
+}
+
 const roadSample: RoadSample = { height: 0, slope: 0 };
 
 export function loopGeometry(loop: LoopSpec): { x: number; y: number; angle: number } {
@@ -422,7 +430,7 @@ export function trackCacheSizes(): { loops: number; ramps: number; ragdolls: num
 
 /** The same continuous curve drives the visible road and its physics collider. */
 export function roadHeight(x: number): number {
-  sampleRoad(x, roadSample);
+  sampleRoadProfile(x, roadSample, false);
   return roadSample.height;
 }
 

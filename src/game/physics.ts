@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import type { Collider, EventQueue, RigidBody, World } from '@dimforge/rapier2d-compat';
-import { CHUNK_LENGTH, START_APRON_X, BOX_UNLOCK_DISTANCE, TrackGenerator, roadHeight, roadSlope, sampleRoad, loopsBetween, loopGeometry, rampAt, ragdollsBetween, gapSpectatorsBetween, trimTrackCaches, RAMP_BOOSTER_LENGTH, hash, type LoopSpec, type HazardSpec, type TrackChunk } from './track';
+import { CHUNK_LENGTH, START_APRON_X, BOX_UNLOCK_DISTANCE, TrackGenerator, roadHeight, roadSlope, sampleRoad, loopsBetween, loopGeometry, rampAt, ragdollsBetween, gapSpectatorsBetween, trimTrackCaches, RAMP_BOOSTER_LENGTH, type LoopSpec, type HazardSpec, type TrackChunk } from './track';
 import { CAR_AXLE_Y, CAR_BODY_CLEARANCE, CAR_WHEEL_OFFSET, CAR_WHEEL_RADIUS, sprungBodyPose } from './vehicle';
 import { VehicleSuspension } from './suspension';
 import { WheelContactPhysics, ROAD_GRAVITY, type ContactBody } from './wheelContact';
@@ -8,7 +8,8 @@ import { PolicePursuit, type PoliceMode } from './pursuit';
 import { PoliceWreck, type PoliceWreckSnapshot } from './policeWreck';
 import { LOOP_XP, OBSTACLE_XP, POLICE_XP } from './experience';
 import { VehicleDamage } from './damage';
-import type { BreakEvent } from './obstacleDebris';
+import type { BreakEvent } from './obstacleBreak';
+import { DebrisShards } from './debrisShards';
 import type { SparkEvent } from './impactSparks';
 import { VehicleWeapon, WEAPONS, type AimDirection, type CombatTarget, type WeaponId, type WeaponSnapshot, type WeaponImpact, type WeaponUpgrades } from './weapons';
 import { CAR_UPGRADE_IDS, carUpgradeLevel, carUpgradeStats, type CarUpgrades } from './carUpgrades';
@@ -131,10 +132,6 @@ interface ActiveChunk {
   hazards: ActiveHazard[];
 }
 
-interface DebrisShard {
-  age: number; life: number; x: number; y: number; vx: number; vy: number; radius: number;
-}
-
 interface RoadSupport { y: number; angle: number; contacts: number }
 
 const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
@@ -147,7 +144,6 @@ function readBodyPose(body: RigidBody, result: BodyPose): void {
   result.angle = body.rotation();
 }
 const BOX_MAX_HEALTH = 1;
-const DEBRIS_SHARD_CAPACITY = 96;
 
 export class GamePhysics {
   readonly generator = new TrackGenerator();
@@ -217,12 +213,12 @@ export class GamePhysics {
   private obstaclesDestroyed = 0;
   private hazardViewTime = -1;
   private viewBounds: { left: number; right: number } | null = null;
+  private firstChunk = -1;
+  private lastChunk = -1;
   private hazardView: { id: string; kind: HazardSpec['kind']; x: number; y: number; phase: number }[] = [];
   private breakSerial = 0;
   private readonly breakEvents: BreakEvent[] = [];
-  private readonly debrisShards: DebrisShard[] = Array.from({ length: DEBRIS_SHARD_CAPACITY }, () =>
-    ({ age: 0, life: 0, x: 0, y: 0, vx: 0, vy: 0, radius: .12 }));
-  private debrisShardCursor = 0;
+  private readonly debrisShards = new DebrisShards();
   private sparkSerial = 0;
   private readonly sparkEvents: SparkEvent[] = [];
   private healthHitSerial = 0;
@@ -448,6 +444,9 @@ export class GamePhysics {
     const right = Math.max(x + 95, this.viewBounds ? this.viewBounds.right + CHUNK_LENGTH : -Infinity);
     const first = Math.max(0, Math.floor(left / CHUNK_LENGTH));
     const last = Math.floor(right / CHUNK_LENGTH);
+    if (first === this.firstChunk && last === this.lastChunk) return;
+    this.firstChunk = first;
+    this.lastChunk = last;
     for (let index = first; index <= last; index++) {
       if (!this.chunks.has(index)) this.addChunk(index);
     }
@@ -581,14 +580,14 @@ export class GamePhysics {
   private updateHazards(): void {
     for (const chunk of this.chunks.values()) {
       for (const hazard of chunk.hazards) {
-        if (hazard.health <= 0) continue;
         const { spec } = hazard;
-        hazard.x = spec.x + (spec.kind === 'drone' ? Math.sin(this.time * 0.9 + spec.phase) * 0.58 : 0);
-        hazard.y = spec.y + (spec.kind === 'drone'
-          ? 3.05 + Math.sin(this.time * 2.1 + spec.phase) * 0.35
-          : spec.kind === 'pulse'
-            ? 0.62 + Math.max(0, Math.sin(this.time * 2.9 + spec.phase)) * 0.50
-            : 0.63);
+        if (hazard.health <= 0 || spec.kind === 'barrier') continue;
+        if (spec.kind === 'drone') {
+          hazard.x = spec.x + Math.sin(this.time * .9 + spec.phase) * .58;
+          hazard.y = spec.y + (3.05 + Math.sin(this.time * 2.1 + spec.phase) * .35);
+        } else {
+          hazard.y = spec.y + (.62 + Math.max(0, Math.sin(this.time * 2.9 + spec.phase)) * .50);
+        }
         hazard.body.setNextKinematicTranslation({ x: hazard.x, y: hazard.y });
       }
     }
@@ -863,71 +862,16 @@ export class GamePhysics {
     const recorded = { ...event, serial: ++this.breakSerial, age: 0 };
     this.breakEvents.push(recorded);
     if (this.breakEvents.length > 32) this.breakEvents.shift();
-    this.spawnDebrisShards(recorded);
+    this.debrisShards.spawn(recorded);
   }
 
-  private spawnDebrisShards(event: BreakEvent): void {
-    const visualCount = event.kind === 'police' ? 26 : event.source === 'weapon' ? 24
-      : event.kind === 'drone' ? 16 : event.kind === 'pulse' ? 18 : 14;
-    const count = Math.min(10, visualCount);
-    for (let index = 0; index < count; index++) {
-      const shard = this.debrisShards[this.debrisShardCursor];
-      this.debrisShardCursor = (this.debrisShardCursor + 1) % DEBRIS_SHARD_CAPACITY;
-      const seed = event.serial * 137 + index * 11;
-      shard.age = 0;
-      shard.life = 1.5 + hash(seed + 1) * .9;
-      shard.x = event.x + (hash(seed + 2) - .5) * .8;
-      shard.y = event.y + (hash(seed + 3) - .5) * .85;
-      shard.radius = .10 + hash(seed + 10) * .07;
-      if (event.source === 'weapon') {
-        const angle = index / visualCount * Math.PI * 2 + (hash(seed + 5) - .5) * .35;
-        const impulse = 6 + hash(seed + 6) * 8;
-        shard.vx = event.speed * .12 + Math.cos(angle) * impulse;
-        shard.vy = 3 + Math.sin(angle) * impulse;
-      } else {
-        shard.vx = Math.max(0, event.speed) * .62 + 3 + hash(seed + 5) * 7;
-        shard.vy = 2.5 + hash(seed + 6) * 5;
-      }
+  private readonly onDebrisHit = (actor: Ragdoll): void => {
+    this.activatedRagdolls.add(actor.spec.id);
+    if (!this.hitRagdolls.has(actor.spec.id)) {
+      this.hitRagdolls.add(actor.spec.id);
+      this.ragdollHitSerial++;
     }
-  }
-
-  private advanceDebrisShards(dt: number): void {
-    for (const shard of this.debrisShards) {
-      if (shard.age >= shard.life) continue;
-      const from = { x: shard.x, y: shard.y };
-      shard.age += dt;
-      shard.vy -= 18 * dt;
-      shard.x += shard.vx * dt;
-      shard.y += shard.vy * dt;
-
-      const speed = Math.hypot(shard.vx, shard.vy);
-      if (speed > 2.2) {
-        for (const actor of this.ragdolls.values()) {
-          const part = actor.debrisContact(from, { x: shard.x, y: shard.y }, shard.radius);
-          if (!part) continue;
-          actor.hitByDebris({ x: shard.x, y: shard.y, vx: shard.vx, vy: shard.vy,
-            angle: Math.atan2(shard.vy, shard.vx) }, part);
-          this.activatedRagdolls.add(actor.spec.id);
-          if (!this.hitRagdolls.has(actor.spec.id)) {
-            this.hitRagdolls.add(actor.spec.id);
-            this.ragdollHitSerial++;
-          }
-          shard.age = shard.life;
-          break;
-        }
-      }
-      if (shard.age >= shard.life) continue;
-      if (shard.vy < 0 && this.generator.hasRoad(shard.x)) {
-        const floor = roadHeight(shard.x) + shard.radius;
-        if (shard.y < floor) {
-          if (shard.y < floor - .45) { shard.age = shard.life; continue; }
-          shard.y = floor;
-          shard.vy *= -.23;
-          shard.vx *= .68;
-        }
-      }
-    }
-  }
+  };
 
   private emitSparks(x: number, y: number, vx: number, vy: number): void {
     this.sparkEvents.push({ serial: ++this.sparkSerial, x, y, vx, vy, strength: Math.hypot(vx, vy), age: 0, kind: 'collision' });
@@ -1011,7 +955,7 @@ export class GamePhysics {
     this.ensureChunks(before.x);
     this.syncRagdolls(before.x);
     for (const actor of this.ragdolls.values()) actor.beforeStep(FIXED_STEP);
-    this.advanceDebrisShards(FIXED_STEP);
+    this.debrisShards.step(FIXED_STEP, this.generator, this.ragdolls, this.onDebrisHit);
     if (this.stepLoop(controls)) {
       this.airborneRotation = 0;
       this.airborneFlips = 0;
@@ -1197,7 +1141,7 @@ export class GamePhysics {
     const rearX = this.wheels[1].translation().x;
     this.ensureChunks(Math.max(carX, frontX, rearX), Math.min(carX, frontX, rearX));
     for (const actor of this.ragdolls.values()) actor.beforeStep(FIXED_STEP);
-    this.advanceDebrisShards(FIXED_STEP);
+    this.debrisShards.step(FIXED_STEP, this.generator, this.ragdolls, this.onDebrisHit);
     this.updateHazards();
     const velocityBefore = this.car.linvel();
     const spinBefore = this.car.angvel();

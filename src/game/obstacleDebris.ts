@@ -1,10 +1,7 @@
 import * as THREE from 'three';
-import { hash, roadHeight, type HazardKind } from './track';
-
-export interface BreakEvent {
-  serial: number; hazardId: string; kind: HazardKind | 'police';
-  x: number; y: number; speed: number; source: 'ram' | 'weapon'; age: number;
-}
+import { breakFragmentCount, launchBreakFragment, type BreakEvent } from './obstacleBreak';
+import { hash, roadHeight } from './track';
+import { uploadActiveInstances } from './activeInstances';
 
 interface Fragment {
   age: number; life: number; x: number; y: number; z: number;
@@ -30,32 +27,20 @@ export class ObstacleDebris {
   constructor() {
     this.mesh = new THREE.InstancedMesh(this.geometry, this.material, CAPACITY);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(CAPACITY * 3), 3)
+      .setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     this.mesh.count = 0;
   }
 
   private emit(event: BreakEvent): void {
-    const count = event.kind === 'police' ? 26 : event.source === 'weapon' ? 24 : event.kind === 'drone' ? 16 : event.kind === 'pulse' ? 18 : 14;
+    const count = breakFragmentCount(event);
     for (let i = 0; i < count; i++) {
       const piece = this.fragments[this.cursor];
       this.cursor = (this.cursor + 1) % CAPACITY;
-      const seed = event.serial * 137 + i * 11;
-      piece.age = 0;
-      piece.life = 1.5 + hash(seed + 1) * 0.9;
-      piece.x = event.x + (hash(seed + 2) - 0.5) * 0.8;
-      piece.y = event.y + (hash(seed + 3) - 0.5) * 0.85;
+      const seed = launchBreakFragment(piece, event, i, count);
       piece.z = 1.1 + (hash(seed + 4) - 0.5) * 0.7;
-      if (event.source === 'weapon') {
-        const angle = i / count * Math.PI * 2 + (hash(seed + 5) - 0.5) * 0.35;
-        const impulse = 6 + hash(seed + 6) * 8;
-        piece.vx = event.speed * 0.12 + Math.cos(angle) * impulse;
-        piece.vy = 3 + Math.sin(angle) * impulse;
-        piece.vz = (hash(seed + 7) - 0.5) * 4;
-      } else {
-        piece.vx = Math.max(0, event.speed) * 0.62 + 3 + hash(seed + 5) * 7;
-        piece.vy = 2.5 + hash(seed + 6) * 5;
-        piece.vz = (hash(seed + 7) - 0.5) * 1.8;
-      }
+      piece.vz = (hash(seed + 7) - .5) * (event.source === 'weapon' ? 4 : 1.8);
       piece.spin = (hash(seed + 8) - 0.5) * 15;
       piece.angle = hash(seed + 9) * Math.PI * 2;
       piece.sx = 0.15 + hash(seed + 10) * 0.32;
@@ -108,8 +93,8 @@ export class ObstacleDebris {
     }
     this.mesh.count = count;
     if (count) {
-      this.mesh.instanceMatrix.needsUpdate = true;
-      if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+      uploadActiveInstances(this.mesh.instanceMatrix, count);
+      if (this.mesh.instanceColor) uploadActiveInstances(this.mesh.instanceColor, count);
     }
   }
 

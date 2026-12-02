@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { hash, roadHeight } from './track';
 import type { RagdollGroundEvent } from './ragdoll';
+import { uploadActiveInstances } from './activeInstances';
 
 interface Particle {
   age: number; life: number; x: number; y: number; z: number;
@@ -77,6 +78,7 @@ export class RagdollGroundEffects {
 
   private advance(particles: Particle[], mesh: THREE.InstancedMesh, dt: number, dust: boolean,
     road?: { hasRoad(x: number): boolean }): void {
+    const drag = Math.exp(-(dust ? 2.2 : .5) * dt);
     let count = 0;
     for (const particle of particles) {
       if (particle.age >= particle.life) continue;
@@ -85,7 +87,7 @@ export class RagdollGroundEffects {
       particle.vy -= (dust ? 7 : 17) * dt;
       particle.x += particle.vx * dt;
       particle.y += particle.vy * dt;
-      particle.vx *= Math.exp(-(dust ? 2.2 : .5) * dt);
+      particle.vx *= drag;
       if (dt && (road?.hasRoad(particle.x) ?? true)) {
         const floor = roadHeight(particle.x) + particle.size * .35;
         if (particle.y < floor) {
@@ -109,7 +111,7 @@ export class RagdollGroundEffects {
       mesh.setMatrixAt(count++, this.transform.matrix);
     }
     mesh.count = count;
-    if (count) mesh.instanceMatrix.needsUpdate = true;
+    if (count) uploadActiveInstances(mesh.instanceMatrix, count);
   }
 
   update(events: readonly RagdollGroundEvent[], serial: number, delta: number, running = true,
@@ -124,9 +126,8 @@ export class RagdollGroundEffects {
     for (const event of events) if (event.serial > this.serial) { this.emit(event); changed = true; }
     this.serial = serial;
     const dt = running ? Math.min(Math.max(delta, 0), .06) : 0;
-    if (!dt && !changed) return;
-    this.advance(this.dustParticles, this.dust, dt, true, road);
-    this.advance(this.dropParticles, this.drops, dt, false, road);
+    if (changed || (dt && this.dust.count)) this.advance(this.dustParticles, this.dust, dt, true, road);
+    if (changed || (dt && this.drops.count)) this.advance(this.dropParticles, this.drops, dt, false, road);
   }
 
   get dustCount(): number { return this.dust.count; }

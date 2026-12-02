@@ -30,6 +30,8 @@ const partShapes: Record<RagdollPartName, { halfHeight: number; radius: number }
   rightShin: { halfHeight: .14, radius: .105 },
 };
 
+interface Bounds { left: number; right: number; bottom: number; top: number }
+
 const at = (pose: BodyPose, x: number, y: number): { x: number; y: number } => ({
   x: pose.x + x * Math.cos(pose.angle) - y * Math.sin(pose.angle),
   y: pose.y + x * Math.sin(pose.angle) + y * Math.cos(pose.angle),
@@ -49,7 +51,9 @@ export class Ragdoll {
   hitAge = 0;
   hitImpact: RagdollImpact = { x: 0, y: 0, vx: 0, vy: 0, angle: 0 };
   shotSerial = 0;
-  private previous: Record<RagdollPartName, BodyPose>;
+  private readonly previous: Record<RagdollPartName, BodyPose>;
+  private readonly debrisBounds: Bounds = { left: 0, right: 0, bottom: 0, top: 0 };
+  private debrisBoundsDirty = true;
   private readonly downwardSpeed = {} as Record<RagdollPartName, number>;
   private groundImpactCooldown = 0;
   private idleTime: number;
@@ -90,7 +94,8 @@ export class Ragdoll {
       join('torso', thigh, { x: direction * .15, y: -.34 }, { x: 0, y: .17 });
       join(thigh, shin, { x: 0, y: -.17 }, { x: 0, y: .17 });
     }
-    this.previous = this.poses();
+    this.previous = standing;
+    this.capturePoses();
   }
 
   private standingPose(): Record<RagdollPartName, BodyPose> {
@@ -142,20 +147,24 @@ export class Ragdoll {
     return result;
   }
 
-  private poses(): Record<RagdollPartName, BodyPose> {
-    const result = {} as Record<RagdollPartName, BodyPose>;
+  private capturePoses(): void {
     for (const name of RAGDOLL_PARTS) {
       const body = this.bodies[name];
-      result[name] = { ...body.translation(), angle: body.rotation() };
+      const position = body.translation();
+      const pose = this.previous[name];
+      pose.x = position.x;
+      pose.y = position.y;
+      pose.angle = body.rotation();
     }
-    return result;
   }
 
   beforeStep(dt: number): void {
-    this.previous = this.poses();
+    this.capturePoses();
+    this.debrisBoundsDirty = true;
     if (this.hit) {
       this.hitAge += dt;
       this.groundImpactCooldown = Math.max(0, this.groundImpactCooldown - dt);
+      for (const name of RAGDOLL_PARTS) this.downwardSpeed[name] = -this.bodies[name].linvel().y;
     } else {
       this.idleTime += dt;
       const standing = this.standingPose();
@@ -164,7 +173,6 @@ export class Ragdoll {
         this.bodies[name].setNextKinematicRotation(standing[name].angle);
       }
     }
-    for (const name of RAGDOLL_PARTS) this.downwardSpeed[name] = -this.bodies[name].linvel().y;
   }
 
   partForCollider(handle: number): RagdollPartName | undefined { return this.colliderParts.get(handle); }
@@ -182,6 +190,7 @@ export class Ragdoll {
       body.setAngularDamping(.85);
       body.setLinvel({ x: 0, y: 0 }, true);
       body.setAngvel(0, true);
+      this.downwardSpeed[name] = 0;
     }
   }
 
@@ -225,23 +234,48 @@ export class Ragdoll {
       y: struck.mass() * (impact.vy * transfer + .3) }, { x: impact.x, y: impact.y }, true);
   }
 
-  debrisContact(from: { x: number; y: number }, to: { x: number; y: number }, radius: number): RagdollPartName | null {
-    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  private updateDebrisBounds(): void {
+    const bounds = this.debrisBounds;
+    bounds.left = bounds.bottom = Infinity;
+    bounds.right = bounds.top = -Infinity;
+    for (const name of RAGDOLL_PARTS) {
+      const { x, y } = this.previous[name];
+      const { halfHeight, radius } = partShapes[name];
+      const extent = halfHeight + radius;
+      bounds.left = Math.min(bounds.left, x - extent);
+      bounds.right = Math.max(bounds.right, x + extent);
+      bounds.bottom = Math.min(bounds.bottom, y - extent);
+      bounds.top = Math.max(bounds.top, y + extent);
+    }
+    this.debrisBoundsDirty = false;
+  }
+
+  /** Checks the poses captured by beforeStep, before Rapier moves the bodies. */
+  debrisContact(fromX: number, fromY: number, toX: number, toY: number, radius: number): RagdollPartName | null {
+    if (this.debrisBoundsDirty) this.updateDebrisBounds();
+    const { left, right, bottom, top } = this.debrisBounds;
+    if (Math.max(fromX, toX) + radius < left || Math.min(fromX, toX) - radius > right ||
+        Math.max(fromY, toY) + radius < bottom || Math.min(fromY, toY) - radius > top) return null;
+
+    const stepX = toX - fromX, stepY = toY - fromY;
+    const distance = Math.hypot(stepX, stepY);
     const samples = Math.max(1, Math.min(5, Math.ceil(distance / .06)));
     for (let sample = 1; sample <= samples; sample++) {
       const alpha = sample / samples;
-      const x = from.x + (to.x - from.x) * alpha;
-      const y = from.y + (to.y - from.y) * alpha;
+      const x = fromX + stepX * alpha;
+      const y = fromY + stepY * alpha;
       for (const name of RAGDOLL_PARTS) {
-        const body = this.bodies[name];
-        const position = body.translation();
-        const angle = body.rotation();
-        const dx = x - position.x, dy = y - position.y;
-        const localX = dx * Math.cos(angle) + dy * Math.sin(angle);
-        const localY = -dx * Math.sin(angle) + dy * Math.cos(angle);
+        const pose = this.previous[name];
+        const dx = x - pose.x, dy = y - pose.y;
         const shape = partShapes[name];
+        const reach = shape.radius + radius;
+        const extent = shape.halfHeight + reach;
+        if (Math.abs(dx) > extent || Math.abs(dy) > extent) continue;
+        const cos = Math.cos(pose.angle), sin = Math.sin(pose.angle);
+        const localX = dx * cos + dy * sin;
+        const localY = -dx * sin + dy * cos;
         const nearestY = Math.max(-shape.halfHeight, Math.min(shape.halfHeight, localY));
-        if (Math.hypot(localX, localY - nearestY) <= shape.radius + radius) return name;
+        if (localX * localX + (localY - nearestY) ** 2 <= reach * reach) return name;
       }
     }
     return null;
