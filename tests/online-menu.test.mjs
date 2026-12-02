@@ -16,7 +16,9 @@ function setup() {
   const node = () => ({ hidden: false, textContent: '', children: [], events: {}, attrs: {}, dataset: {},
     style: { setProperty() {} }, setAttribute(key, value) { this.attrs[key] = value; },
     addEventListener(key, callback) { this.events[key] = callback; },
-    replaceChildren() { this.children = []; }, append(child) { this.children.push(child); }, focus() {} });
+    replaceChildren() { this.children = []; },
+    append(...children) { this.children = this.children.filter(child => !children.includes(child)).concat(children); },
+    focus() {} });
   const element = id => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
   let socket;
   class WebSocket {
@@ -67,4 +69,22 @@ test('the card disappears when peers leave or the connection closes', () => {
   socket.emit({ type: 'presence', players: [player(2)] });
   socket.events.close();
   assert.equal(element('lan-presence').hidden, true);
+});
+
+test('spectating follows the highest-ranked connected opponent still driving', () => {
+  const { lobby, socket } = setup();
+  const racer = (id, distance, crashed = false, connected = true) => ({
+    ...player(id), paint: 'white', connected, drive: { distance, crashed },
+  });
+  const players = [racer(1, 900, true), racer(2, 200), racer(3, 400),
+    racer(4, 800, true), racer(5, 600, false, false), { ...racer(6, 0), drive: null }];
+  const room = { type: 'room', phase: 'racing', code: 'TEST', round: 1, host: 1, players };
+  socket.emit(room);
+  assert.equal(lobby.spectatorTarget().id, 3);
+  socket.emit({ type: 'drive', round: 1, id: 2, drive: { distance: 450, crashed: false } });
+  assert.equal(lobby.spectatorTarget().id, 2);
+  socket.emit({ type: 'drive', round: 1, id: 2, drive: { distance: 470, crashed: true } });
+  assert.equal(lobby.spectatorTarget().id, 3);
+  socket.emit({ type: 'drive', round: 1, id: 3, drive: { distance: 480, crashed: true } });
+  assert.equal(lobby.spectatorTarget(), undefined);
 });

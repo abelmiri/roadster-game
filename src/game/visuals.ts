@@ -188,6 +188,7 @@ export class GameVisuals {
   private cameraX = 4;
   private cameraY = 2.3;
   private cameraResetPending = false;
+  private spectatedPlayerId?: number;
   private elapsed = 0;
   private policeTime = 0;
   private lowGraphics = false;
@@ -869,7 +870,7 @@ export class GameVisuals {
   }
 
   render(snapshot: GameSnapshot, physics: GamePhysics, delta: number, running = true, impactFrozen = false, wallDelta = delta,
-    slowMotion = 0): void {
+    slowMotion = 0, spectatedPlayer?: RoomPlayer): void {
     this.updateRenderQuality(running && !this.lowGraphics, wallDelta);
     // Resizing clears the WebGL canvas. Do it only when this frame will redraw it.
     if (this.resizePending) this.resize();
@@ -880,7 +881,7 @@ export class GameVisuals {
     this.ragdolls.update(snapshot.ragdolls ?? [], sceneDelta);
     this.ragdollGroundEffects.update(snapshot.ragdollGroundEvents, snapshot.ragdollGroundSerial,
       sceneDelta, running && !impactFrozen, physics.generator);
-    this.updateTheme(snapshot.distance);
+    this.updateTheme(spectatedPlayer?.drive?.distance ?? snapshot.distance);
     const body = sprungBodyPose(snapshot.car, snapshot.suspensionOffset, snapshot.suspensionPitch);
     this.carGroup.position.set(body.x, body.y, 1.15);
     this.carGroup.rotation.z = body.angle;
@@ -909,7 +910,8 @@ export class GameVisuals {
     this.weapon.update(snapshot.weapon);
     this.combat.update(snapshot.weapon);
 
-    const upcoming = loopsBetween(snapshot.car.x - 12, snapshot.car.x + 25)[0];
+    const rivalPosition = spectatedPlayer && this.rivals.get(spectatedPlayer.id)?.body.position;
+    const upcoming = snapshot.crashed ? undefined : loopsBetween(snapshot.car.x - 12, snapshot.car.x + 25)[0];
     const center = snapshot.loop ? { x: snapshot.loop.centerX, y: snapshot.loop.centerY } : upcoming ? loopGeometry(upcoming) : null;
     const loopView = snapshot.crashed ? 0 : snapshot.loop ? 1 : upcoming ? Math.max(0, 1 - Math.abs(upcoming.entryX - snapshot.car.x) / 25) : 0;
     const roadY = roadHeight(snapshot.car.x + 8) + 2.0;
@@ -917,10 +919,10 @@ export class GameVisuals {
     this.drivingCamera.update({ speed: snapshot.speed, height: snapshot.car.y - roadY,
       verticalSpeed: physics.car.linvel().y, grounded: snapshot.grounded, loopView, crashed: snapshot.crashed }, drivingDelta);
     this.impactCamera.update(snapshot.sparkEvents, snapshot.sparkSerial, snapshot.crashed, wallDelta,
-      running || impactFrozen, snapshot.crashPosition ?? snapshot.car, snapshot.ragdollRamSerial);
-    const baseViewHeight = this.drivingCamera.halfHeight;
+      running || impactFrozen, snapshot.car, snapshot.ragdollRamSerial);
+    const baseViewHeight = rivalPosition ? VIEW_HALF_HEIGHT : this.drivingCamera.halfHeight;
     const cameraEffectScale = this.lowGraphics ? .35 : 1;
-    const nextHeight = baseViewHeight / (1 + (this.impactCamera.zoom - 1) * cameraEffectScale);
+    const nextHeight = rivalPosition ? baseViewHeight : baseViewHeight / (1 + (this.impactCamera.zoom - 1) * cameraEffectScale);
     if (Math.abs(nextHeight - this.viewHeight) > 0.00001) {
       this.viewHeight = nextHeight;
       this.camera.left = -this.viewHeight * this.aspect; this.camera.right = this.viewHeight * this.aspect;
@@ -929,17 +931,24 @@ export class GameVisuals {
     }
     const width = baseViewHeight * this.aspect * 2;
     let targetX = snapshot.loop && center ? center.x + width * 0.08 : snapshot.car.x + width * CAMERA_LOOK_AHEAD;
-    let targetY = (center ? roadY + (center.y - roadY) * loopView : roadY) + this.drivingCamera.lift;
-    const focus = this.impactCamera.focus(snapshot.car);
-    const amount = this.impactCamera.amount * cameraEffectScale;
-    targetX += (focus.x - targetX) * amount;
-    targetY += (focus.y - targetY) * amount;
-    const cameraDelta = drivingDelta + Math.max(0, wallDelta - drivingDelta) * amount;
-    const tracking = 1 - Math.exp(-cameraDelta * (4.2 + amount * 10));
-    if (this.cameraResetPending) {
+    let targetY = snapshot.crashed ? body.y
+      : (center ? roadY + (center.y - roadY) * loopView : roadY) + this.drivingCamera.lift;
+    const focus = this.impactCamera.focus(snapshot.crashed ? body : snapshot.car);
+    const amount = this.impactCamera.amount * (snapshot.crashed ? 1 : cameraEffectScale);
+    if (rivalPosition) {
+      targetX = rivalPosition.x + width * CAMERA_LOOK_AHEAD * .5;
+      targetY = rivalPosition.y;
+    } else {
+      targetX += (focus.x - targetX) * amount;
+      targetY += (focus.y - targetY) * amount;
+    }
+    const cameraDelta = rivalPosition ? wallDelta : drivingDelta + Math.max(0, wallDelta - drivingDelta) * amount;
+    const tracking = 1 - Math.exp(-cameraDelta * (rivalPosition ? 8 : 4.2 + amount * 10));
+    if (this.cameraResetPending || this.spectatedPlayerId !== spectatedPlayer?.id) {
       this.cameraX = targetX;
       this.cameraY = targetY;
       this.cameraResetPending = false;
+      this.spectatedPlayerId = spectatedPlayer?.id;
     } else {
       this.cameraX += (targetX - this.cameraX) * tracking;
       this.cameraY += (targetY - this.cameraY) * tracking;
@@ -950,7 +959,7 @@ export class GameVisuals {
     // Stream before drawing, using this frame's final zoom and tracking position.
     physics.setViewBounds(viewLeft, viewRight);
     this.syncChunks(physics);
-    this.syncLoops(snapshot.car.x, viewLeft, viewRight);
+    this.syncLoops(rivalPosition?.x ?? snapshot.car.x, viewLeft, viewRight);
     this.hazardHalos.update(physics.hazardStates, this.viewHeight,
       this.host.clientHeight || window.innerHeight, viewLeft, viewRight);
     this.randomBoxes.update(physics.randomBoxStates, sceneDelta, running && !impactFrozen,
@@ -968,7 +977,7 @@ export class GameVisuals {
     const slowing = this.slowMotion.update(slowMotion, wallDelta);
     this.blur.render(this.renderer, this.backdrop, this.scene, this.camera, this.hazeColor, this.elapsed,
       slowing ? this.slowMotion.target : null);
-    if (slowing) this.slowMotion.render(this.renderer, this.camera, snapshot.crashPosition ?? snapshot.car, this.elapsed);
+    if (slowing) this.slowMotion.render(this.renderer, this.camera, rivalPosition ?? (snapshot.crashed ? body : snapshot.car), this.elapsed);
   }
 
   private updateRenderQuality(running: boolean, wallDelta: number): void {

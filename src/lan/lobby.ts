@@ -218,6 +218,12 @@ export class LanLobby {
     return [...players].sort((a, b) => (b.drive?.distance ?? 0) - (a.drive?.distance ?? 0));
   }
 
+  spectatorTarget(): RoomPlayer | undefined {
+    if (!this.room) return;
+    return this.rank(this.room.players).find(player =>
+      player.id !== this.id && player.connected && player.drive && !player.drive.crashed);
+  }
+
   private hudPlayers(players: RoomPlayer[]): RoomPlayer[] {
     const ranked = this.rank(players);
     const visible = ranked.slice(0, 5);

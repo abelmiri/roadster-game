@@ -218,6 +218,8 @@ export class GamePhysics {
   private viewBounds: { left: number; right: number } | null = null;
   private firstChunk = -1;
   private lastChunk = -1;
+  private firstViewChunk = -1;
+  private lastViewChunk = -1;
   private hazardView: { id: string; kind: HazardSpec['kind']; x: number; y: number; phase: number }[] = [];
   private breakSerial = 0;
   private readonly breakEvents: BreakEvent[] = [];
@@ -443,19 +445,25 @@ export class GamePhysics {
   }
 
   private ensureChunks(x: number, rearX = x): void {
-    // One extra chunk at each view edge prevents seams during movement and resizing.
-    const left = Math.min(rearX - 40, this.viewBounds ? this.viewBounds.left - CHUNK_LENGTH : Infinity);
-    const right = Math.max(x + 95, this.viewBounds ? this.viewBounds.right + CHUNK_LENGTH : -Infinity);
-    const first = Math.max(0, Math.floor(left / CHUNK_LENGTH));
-    const last = Math.floor(right / CHUNK_LENGTH);
-    if (first === this.firstChunk && last === this.lastChunk) return;
+    const first = Math.max(0, Math.floor((rearX - 40) / CHUNK_LENGTH));
+    const last = Math.floor((x + 95) / CHUNK_LENGTH);
+    // Stream one extra chunk at each view edge. The camera can follow a distant rival.
+    const firstView = this.viewBounds ? Math.max(0, Math.floor(this.viewBounds.left / CHUNK_LENGTH) - 1) : -1;
+    const lastView = this.viewBounds ? Math.floor(this.viewBounds.right / CHUNK_LENGTH) + 1 : -1;
+    if (first === this.firstChunk && last === this.lastChunk &&
+        firstView === this.firstViewChunk && lastView === this.lastViewChunk) return;
     this.firstChunk = first;
     this.lastChunk = last;
+    this.firstViewChunk = firstView;
+    this.lastViewChunk = lastView;
     for (let index = first; index <= last; index++) {
       if (!this.chunks.has(index)) this.addChunk(index);
     }
+    for (let index = firstView; index >= 0 && index <= lastView; index++) {
+      if (!this.chunks.has(index)) this.addChunk(index);
+    }
     for (const [index, chunk] of this.chunks) {
-      if (index >= first && index <= last) continue;
+      if ((index >= first && index <= last) || (index >= firstView && index <= lastView)) continue;
       for (const road of chunk.roads) this.world.removeCollider(road, true);
       for (const hazard of chunk.hazards) {
         this.hazardColliders.delete(hazard.collider.handle);
@@ -464,8 +472,9 @@ export class GamePhysics {
       this.chunks.delete(index);
       this.hazardViewTime = -1;
     }
-    this.generator.trim(first);
-    trimTrackCaches(first * CHUNK_LENGTH);
+    const earliest = firstView < 0 ? first : Math.min(first, firstView);
+    this.generator.trim(earliest);
+    trimTrackCaches(earliest * CHUNK_LENGTH);
   }
 
   private syncRagdolls(x: number): void {

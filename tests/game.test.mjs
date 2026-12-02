@@ -1614,8 +1614,8 @@ test('a wreck releases each wheel into solid terrain physics, preserves momentum
     const startingWheels = game.snapshot(1).wheels;
     for (let i = 0; i < 360; i++) game.stepWreck();
     const state = game.snapshot(1);
-    assert.deepEqual(state.crashPosition, crashPosition, 'camera focus must stay at the fatal position while the wreck moves');
-    assert.ok(Math.abs(state.car.x - crashPosition.x) > 1, 'the wreck should move independently of its camera anchor');
+    assert.deepEqual(state.crashPosition, crashPosition, 'the recorded crash position must stay fixed');
+    assert.ok(Math.abs(state.car.x - crashPosition.x) > 1, 'the wreck should move past the crash site');
     assert.ok(state.car.y > roadHeight(state.car.x) - .5, 'chassis fell through the road');
     assert.ok(state.wheels.every((wheel, i) => wheel.x > startingWheels[i].x + 4));
     assert.ok(state.wheels.every(wheel => wheel.y > roadHeight(wheel.x) + CAR_WHEEL_RADIUS - .15));
@@ -1809,6 +1809,22 @@ test('reserve doubles boost duration and power increases both acceleration and b
   } finally {plain.dispose();reserve.dispose();power.dispose();}
 });
 
+
+test('a distant spectator view streams separately from the local wreck', () => {
+  const game = new GamePhysics(60);
+  try {
+    game.crashed = true;
+    game.stepWreck();
+    game.setViewBounds(2_900, 3_000);
+    game.stepWreck();
+    assert.ok(game.chunks.has(Math.floor(game.car.translation().x / 30)));
+    assert.ok(game.chunks.has(Math.floor(2_900 / 30) - 1));
+    assert.ok(game.chunks.has(Math.floor(3_000 / 30) + 1));
+    assert.equal(game.chunks.has(50), false, 'the gap between the wreck and the camera should stay unloaded');
+    game.setViewBounds(40, 100);
+    assert.equal(game.chunks.has(100), false, 'the distant view should unload when the camera returns');
+  } finally { game.dispose(); }
+});
 
 test('camera streaming covers both edges of a wide airborne view and contracts after landing', () => {
   const game = new GamePhysics(2834);

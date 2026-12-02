@@ -1964,13 +1964,18 @@ function renderLanFrame(active: LanRace, room: LanRoom, now: number, delta: numb
   };
   lan.drive(drive, now);
   lan.updateClock(now, snapshot.crashed);
-  const nearby = [...room.players].filter(member => member.id !== lan.id &&
-    (room.phase === 'countdown' || Math.abs((member.drive?.distance ?? -10000) - snapshot.distance) < 180))
-    .sort((a, b) => Math.abs((a.drive?.distance ?? 0) - snapshot.distance) - Math.abs((b.drive?.distance ?? 0) - snapshot.distance))
-    .slice(0, 16);
+  const spectatedPlayer = snapshot.crashed ? lan.spectatorTarget() : undefined;
+  const viewDistance = spectatedPlayer?.drive?.distance ?? snapshot.distance;
+  const distanceFromView = (member: LanRoom['players'][number]): number =>
+    Math.abs((member.drive?.distance ?? -10000) - viewDistance);
+  const nearby = room.players.filter(member => member.id !== lan.id && member.id !== spectatedPlayer?.id &&
+    (room.phase === 'countdown' || distanceFromView(member) < 180))
+    .sort((a, b) => distanceFromView(a) - distanceFromView(b))
+    .slice(0, spectatedPlayer ? 15 : 16);
+  if (spectatedPlayer) nearby.unshift(spectatedPlayer);
   const rivals = room.phase === 'countdown' ? nearby.map(member => ({ ...member, drive })) : nearby;
   visuals.updateRivals(rivals, lan.id, delta);
-  visuals.render(snapshot, game, racing ? delta : 0, racing, false, delta);
+  visuals.render(snapshot, game, racing ? delta : 0, racing, false, delta, 0, spectatedPlayer);
   audio.update(snapshot, racing && !snapshot.crashed);
   active.district = Math.min(2, Math.floor(snapshot.distance / 360));
   if (now - lastHudFrame >= 1000 / 30) {

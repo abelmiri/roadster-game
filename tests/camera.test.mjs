@@ -92,12 +92,12 @@ test('hit stop uses display time; manual pause holds framing and bullets never r
   assert.equal(camera.zoom,1,'restart must clear the impact camera');
 });
 
-test('the game-over view takes two real seconds to reach 50% zoom and holds the fatal position',()=>{
+test('the game-over view takes two real seconds to reach 50% zoom and follows the moving wreck',()=>{
   const camera=new ImpactCamera();
   const fatal={x:40,y:3};
   camera.update([contact],1,true,.1,true,fatal);
   assert.ok(camera.zoom>1&&camera.zoom<1.5);
-  assert.deepEqual(camera.focus({x:80,y:-4}),fatal);
+  assert.deepEqual(camera.focus({x:80,y:-4}),{x:80,y:-4});
   camera.update([{...contact,serial:2,x:120,y:0}],2,true,.9,true,{x:120,y:0});
   assert.equal(camera.zoom,1.25,'one real second is halfway through the zoom');
   camera.update([],2,true,.999,true,{x:120,y:0});
@@ -106,10 +106,10 @@ test('the game-over view takes two real seconds to reach 50% zoom and holds the 
   assert.equal(CRASH_ZOOM,1.5);
   assert.equal(camera.zoom,1.5);
   assert.equal(camera.amount,1);
-  assert.deepEqual(camera.focus({x:120,y:0}),fatal,'wreck contacts cannot move the original framing');
+  assert.deepEqual(camera.focus({x:124,y:4}),{x:124,y:4},'wreck contacts cannot pull the focus away from the car');
   camera.update([],2,true,30,true,{x:300,y:-10});
   assert.equal(camera.zoom,1.5,'the zoom must persist for the whole restart menu');
-  assert.deepEqual(camera.focus({x:300,y:-10}),fatal);
+  assert.deepEqual(camera.focus({x:300,y:-10}),{x:300,y:-10});
 });
 
 test('a fatal hit transitions smoothly from an existing impact zoom instead of stacking zoom factors',()=>{
@@ -123,15 +123,15 @@ test('a fatal hit transitions smoothly from an existing impact zoom instead of s
   assert.ok(camera.zoom>1.5&&camera.zoom<1.7);
   camera.update([fatal],2,true,1);
   assert.equal(camera.zoom,1.5);
-  assert.deepEqual(camera.focus({x:70,y:0}),{x:50,y:2});
+  assert.deepEqual(camera.focus({x:70,y:0}),{x:70,y:0});
 });
 
-test('falls use the captured crash position; pausing holds the transition and restarting clears it',()=>{
+test('the camera follows a falling wreck; pausing holds the zoom transition and restarting clears it',()=>{
   const camera=new ImpactCamera();
   camera.update([contact],1,false,2);
   const fatal={x:300,y:-8};
   camera.update([],1,true,.1,true,fatal);
-  assert.deepEqual(camera.focus({x:350,y:-10}),fatal,'a fall cannot reuse an earlier road collision');
+  assert.deepEqual(camera.focus({x:350,y:-10}),{x:350,y:-10},'a fall cannot reuse an earlier road collision');
   const zoom=camera.zoom;
   camera.update([],1,true,10,false,fatal);
   assert.equal(camera.zoom,zoom);
