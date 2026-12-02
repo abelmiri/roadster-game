@@ -85,6 +85,32 @@ test('ragdoll outfits render with four distinct shirt colors', () => {
   } finally { visuals.dispose(); }
 });
 
+test('ragdoll bursts hide the damaged meshes and emit once at each impact point', () => {
+  const visuals = new RagdollVisuals();
+  const parts = Object.fromEntries(['torso', 'head', 'leftUpperArm', 'leftForearm', 'rightUpperArm', 'rightForearm',
+    'leftThigh', 'leftShin', 'rightThigh', 'rightShin'].map(name => [name, { x: 0, y: 1, angle: 0 }]));
+  const state = { id: 4, outfit: 0, hit: true, hitAge: .4, parts, burstParts: ['head', 'leftShin'], partImpacts: [
+    { serial: 1, part: 'head', kind: 'shot-burst', x: 21, y: 3, vx: 20, vy: 0, angle: 0 },
+    { serial: 2, part: 'leftShin', kind: 'crush', x: 25, y: 1, vx: 12, vy: 0, angle: -Math.PI / 2 },
+  ] };
+  try {
+    visuals.update([state], 0);
+    const group = visuals.group.getObjectByName('ragdoll-4');
+    assert.equal(group.getObjectByName('head').visible, false);
+    assert.equal(group.getObjectByName('leftShin').visible, false);
+    assert.equal(group.getObjectByName('rightShin').visible, true);
+    const torso = group.getObjectByName('torso').geometry;
+    torso.computeBoundingBox();
+    assert.ok(torso.boundingBox.max.x - torso.boundingBox.min.x < .30);
+    const blood = visuals.group.getObjectByName('ragdoll-blood');
+    const count = blood.count;
+    assert.ok(count > 28);
+    assert.deepEqual([...new Set(positions(blood).map(point => point.x))], [21, 25]);
+    visuals.update([state], 0);
+    assert.equal(blood.count, count);
+  } finally { visuals.dispose(); }
+});
+
 function positions(mesh) {
   const matrix = new Matrix4();
   const point = new Vector3();

@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier2d-compat';
-import type { Collider, RigidBody, World } from '@dimforge/rapier2d-compat';
+import type { Collider, ImpulseJoint, RigidBody, World } from '@dimforge/rapier2d-compat';
 import type { BodyPose } from './physics';
-import { RAGDOLL_PARTS, type RagdollPartName } from './ragdollParts';
+import { RAGDOLL_PARTS, RAGDOLL_PART_SHAPES, type RagdollPartName } from './ragdollParts';
 import type { RagdollSpec } from './track';
 
 export { RAGDOLL_PARTS, type RagdollPartName } from './ragdollParts';
@@ -10,25 +10,22 @@ export interface RagdollSnapshot {
   outfit: number;
   hit: boolean;
   hitAge: number;
-  hitX: number; hitY: number; hitVx: number; hitVy: number;
-  shotSerial: number;
   parts: Record<RagdollPartName, BodyPose>;
+  burstParts: readonly RagdollPartName[];
+  partImpacts: readonly RagdollPartImpact[];
 }
 export interface RagdollImpact { x: number; y: number; vx: number; vy: number; angle: number }
 export interface RagdollGroundEvent { serial: number; x: number; y: number; speed: number; hard: boolean; age: number }
+export interface RagdollPartImpact extends RagdollImpact {
+  serial: number;
+  part: RagdollPartName;
+  kind: 'shot' | 'shot-burst' | 'crush';
+  time: number;
+}
 
-const partShapes: Record<RagdollPartName, { halfHeight: number; radius: number }> = {
-  torso: { halfHeight: .34, radius: .19 },
-  head: { halfHeight: 0, radius: .21 },
-  leftUpperArm: { halfHeight: .14, radius: .09 },
-  leftForearm: { halfHeight: .13, radius: .085 },
-  rightUpperArm: { halfHeight: .14, radius: .09 },
-  rightForearm: { halfHeight: .13, radius: .085 },
-  leftThigh: { halfHeight: .13, radius: .105 },
-  leftShin: { halfHeight: .14, radius: .105 },
-  rightThigh: { halfHeight: .13, radius: .105 },
-  rightShin: { halfHeight: .14, radius: .105 },
-};
+const SHOTS_TO_BURST = 5;
+const SHOULDER_OFFSET = .19;
+const HIP_OFFSET = .12;
 
 interface Bounds { left: number; right: number; bottom: number; top: number }
 
@@ -47,10 +44,13 @@ export class Ragdoll {
   readonly bodies: Record<RagdollPartName, RigidBody>;
   readonly colliders: Collider[] = [];
   private readonly colliderParts = new Map<number, RagdollPartName>();
+  private readonly joints: { parent: RagdollPartName; child: RagdollPartName; joint: ImpulseJoint }[] = [];
+  private readonly shotCounts: Partial<Record<RagdollPartName, number>> = {};
+  private readonly burstParts = new Set<RagdollPartName>();
+  private readonly partImpacts: RagdollPartImpact[] = [];
+  private partImpactSerial = 0;
   hit = false;
   hitAge = 0;
-  hitImpact: RagdollImpact = { x: 0, y: 0, vx: 0, vy: 0, angle: 0 };
-  shotSerial = 0;
   private readonly previous: Record<RagdollPartName, BodyPose>;
   private readonly debrisBounds: Bounds = { left: 0, right: 0, bottom: 0, top: 0 };
   private debrisBoundsDirty = true;
@@ -63,7 +63,7 @@ export class Ragdoll {
     const bodies = {} as Record<RagdollPartName, RigidBody>;
     const standing = this.standingPose();
     for (const name of RAGDOLL_PARTS) {
-      const part = partShapes[name];
+      const part = RAGDOLL_PART_SHAPES[name];
       const pose = standing[name];
       const body = world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased()
         .setTranslation(pose.x, pose.y).setRotation(pose.angle).setCcdEnabled(true));
@@ -81,6 +81,7 @@ export class Ragdoll {
       parentAnchor: { x: number; y: number }, childAnchor: { x: number; y: number }): void => {
       const joint = world.createImpulseJoint(RAPIER.JointData.revolute(parentAnchor, childAnchor), bodies[parent], bodies[child], true);
       joint.setContactsEnabled(false);
+      this.joints.push({ parent, child, joint });
     };
     join('torso', 'head', { x: 0, y: .53 }, { x: 0, y: -.21 });
     for (const side of ['left', 'right'] as const) {
@@ -89,9 +90,9 @@ export class Ragdoll {
       const forearm = `${side}Forearm` as RagdollPartName;
       const thigh = `${side}Thigh` as RagdollPartName;
       const shin = `${side}Shin` as RagdollPartName;
-      join('torso', upper, { x: direction * .24, y: .30 }, { x: 0, y: .17 });
+      join('torso', upper, { x: direction * SHOULDER_OFFSET, y: .30 }, { x: 0, y: .17 });
       join(upper, forearm, { x: 0, y: -.17 }, { x: 0, y: .16 });
-      join('torso', thigh, { x: direction * .15, y: -.34 }, { x: 0, y: .17 });
+      join('torso', thigh, { x: direction * HIP_OFFSET, y: -.34 }, { x: 0, y: .17 });
       join(thigh, shin, { x: 0, y: -.17 }, { x: 0, y: .17 });
     }
     this.previous = standing;
@@ -131,13 +132,13 @@ export class Ragdoll {
         : hanging && direction === toward ? direction * -1.35
         : towardNeighbor ? direction * (1.55 + .10 * sway)
         : angle + direction * (.26 + .07 * Math.sin(this.idleTime + direction));
-      const upper = below(at(torso, direction * .24, .30), upperAngle, .17);
+      const upper = below(at(torso, direction * SHOULDER_OFFSET, .30), upperAngle, .17);
       const forearm = below(at(upper, 0, -.17), forearmAngle, .16);
       const thighAngle = sitting ? Math.PI / 2 + direction * .10
         : angle + direction * (.095 + memberIndex * .012);
       const shinAngle = sitting ? Math.PI / 2 - direction * .18
         : angle + direction * .045 - thighAngle * .22;
-      const thigh = below(at(torso, direction * .15, -.34), thighAngle, .17);
+      const thigh = below(at(torso, direction * HIP_OFFSET, -.34), thighAngle, .17);
       const shin = below(at(thigh, 0, -.17), shinAngle, .17);
       result[`${side}UpperArm`] = upper;
       result[`${side}Forearm`] = forearm;
@@ -163,6 +164,7 @@ export class Ragdoll {
     this.debrisBoundsDirty = true;
     if (this.hit) {
       this.hitAge += dt;
+      while (this.partImpacts.length && this.hitAge - this.partImpacts[0].time > .6) this.partImpacts.shift();
       this.groundImpactCooldown = Math.max(0, this.groundImpactCooldown - dt);
       for (const name of RAGDOLL_PARTS) this.downwardSpeed[name] = -this.bodies[name].linvel().y;
     } else {
@@ -175,7 +177,12 @@ export class Ragdoll {
     }
   }
 
-  partForCollider(handle: number): RagdollPartName | undefined { return this.colliderParts.get(handle); }
+  partForCollider(handle: number): RagdollPartName | undefined {
+    const part = this.colliderParts.get(handle);
+    return part && this.hasPart(part) ? part : undefined;
+  }
+
+  hasPart(part: RagdollPartName): boolean { return !this.burstParts.has(part); }
 
   wake(): void { this.activateDynamics(); }
 
@@ -195,8 +202,8 @@ export class Ragdoll {
   }
 
   launch(impact: RagdollImpact, part: RagdollPartName = 'torso'): boolean {
+    if (!this.hasPart(part)) return false;
     this.activateDynamics();
-    this.hitImpact = { ...impact };
     const body = this.bodies[part];
     const speed = Math.hypot(impact.vx, impact.vy);
     if (speed < 1.2) return false;
@@ -210,11 +217,19 @@ export class Ragdoll {
     return true;
   }
 
-  /** Transfer five percent of each bullet's kinetic energy to the struck part. */
-  shoot(impact: RagdollImpact, part: RagdollPartName = 'torso'): void {
+  shoot(impact: RagdollImpact, part: RagdollPartName = 'torso', direct = true): void {
+    if (!this.hasPart(part)) return;
     this.activateDynamics();
-    this.hitImpact = { ...impact };
-    this.shotSerial++;
+    if (direct) {
+      const hits = (this.shotCounts[part] ?? 0) + 1;
+      this.shotCounts[part] = hits;
+      if (hits >= SHOTS_TO_BURST) {
+        this.burstPart(part, impact, 'shot-burst');
+        return;
+      }
+    }
+    this.recordPartImpact(part, impact, 'shot');
+    // Transfer five percent of the projectile's kinetic energy.
     const speed = Math.hypot(impact.vx, impact.vy);
     if (speed < 1e-6) return;
     const struck = this.bodies[part];
@@ -224,8 +239,8 @@ export class Ragdoll {
   }
 
   hitByDebris(impact: RagdollImpact, part: RagdollPartName): void {
+    if (!this.hasPart(part)) return;
     this.activateDynamics();
-    this.hitImpact = { ...impact };
     const speed = Math.hypot(impact.vx, impact.vy);
     if (speed < 1e-6) return;
     const struck = this.bodies[part];
@@ -234,13 +249,38 @@ export class Ragdoll {
       y: struck.mass() * (impact.vy * transfer + .3) }, { x: impact.x, y: impact.y }, true);
   }
 
+  crush(part: RagdollPartName, impact: RagdollImpact): void {
+    if (!this.hasPart(part)) return;
+    this.activateDynamics();
+    this.burstPart(part, impact, 'crush');
+  }
+
+  private burstPart(part: RagdollPartName, impact: RagdollImpact, kind: 'shot-burst' | 'crush'): void {
+    this.burstParts.add(part);
+    this.debrisBoundsDirty = true;
+    for (let index = this.joints.length - 1; index >= 0; index--) {
+      const { parent, child, joint } = this.joints[index];
+      if (parent !== part && child !== part) continue;
+      this.world.removeImpulseJoint(joint, true);
+      this.joints.splice(index, 1);
+    }
+    this.bodies[part].setEnabled(false);
+    this.recordPartImpact(part, impact, kind);
+  }
+
+  private recordPartImpact(part: RagdollPartName, impact: RagdollImpact, kind: RagdollPartImpact['kind']): void {
+    this.partImpacts.push({ ...impact, part, kind, serial: ++this.partImpactSerial, time: this.hitAge });
+    if (this.partImpacts.length > 32) this.partImpacts.shift();
+  }
+
   private updateDebrisBounds(): void {
     const bounds = this.debrisBounds;
     bounds.left = bounds.bottom = Infinity;
     bounds.right = bounds.top = -Infinity;
     for (const name of RAGDOLL_PARTS) {
+      if (!this.hasPart(name)) continue;
       const { x, y } = this.previous[name];
-      const { halfHeight, radius } = partShapes[name];
+      const { halfHeight, radius } = RAGDOLL_PART_SHAPES[name];
       const extent = halfHeight + radius;
       bounds.left = Math.min(bounds.left, x - extent);
       bounds.right = Math.max(bounds.right, x + extent);
@@ -265,9 +305,10 @@ export class Ragdoll {
       const x = fromX + stepX * alpha;
       const y = fromY + stepY * alpha;
       for (const name of RAGDOLL_PARTS) {
+        if (!this.hasPart(name)) continue;
         const pose = this.previous[name];
         const dx = x - pose.x, dy = y - pose.y;
-        const shape = partShapes[name];
+        const shape = RAGDOLL_PART_SHAPES[name];
         const reach = shape.radius + radius;
         const extent = shape.halfHeight + reach;
         if (Math.abs(dx) > extent || Math.abs(dy) > extent) continue;
@@ -287,12 +328,13 @@ export class Ragdoll {
     if (!this.hit || this.groundImpactCooldown > 0) return null;
     let strongest: { x: number; y: number; speed: number } | null = null;
     for (const name of RAGDOLL_PARTS) {
+      if (!this.hasPart(name)) continue;
       const speed = this.downwardSpeed[name];
       if (speed < 3.2) continue;
       const body = this.bodies[name];
       const position = body.translation();
       if (!surface.hasRoad(position.x)) continue;
-      const shape = partShapes[name];
+      const shape = RAGDOLL_PART_SHAPES[name];
       const floor = surface.height(position.x);
       const bottom = position.y - Math.abs(Math.cos(body.rotation())) * shape.halfHeight - shape.radius;
       if (bottom > floor + .16) continue;
@@ -318,8 +360,7 @@ export class Ragdoll {
         angle: before.angle + Math.atan2(Math.sin(angle - before.angle), Math.cos(angle - before.angle)) * alpha };
     }
     return { id: this.spec.id, outfit: this.spec.outfit, hit: this.hit, hitAge: this.hitAge,
-      hitX: this.hitImpact.x, hitY: this.hitImpact.y, hitVx: this.hitImpact.vx, hitVy: this.hitImpact.vy,
-      shotSerial: this.shotSerial, parts };
+      parts, burstParts: [...this.burstParts], partImpacts: this.partImpacts.slice() };
   }
 
   dispose(): void { for (const name of RAGDOLL_PARTS) this.world.removeRigidBody(this.bodies[name]); }

@@ -64,7 +64,13 @@ export class WeaponLoadout {
   private canSelect(id: string, xp: number): boolean { return canEquip(id, xp) && this.ownsWeapon(id); }
 }
 
-export interface CombatTarget { id: string; kind: 'hazard' | 'police' | 'box' | 'ragdoll'; x: number; y: number; radius: number; health: number; vx?: number; vy?: number }
+export interface CombatTarget {
+  id: string; kind: 'hazard' | 'police' | 'box' | 'ragdoll'; x: number; y: number;
+  radius: number; health: number; vx?: number; vy?: number;
+  capsule?: { halfHeight: number; angle: number };
+}
+type DamageHandler = (target: CombatTarget, damage: number,
+  impact?: { x: number; y: number; vx: number; vy: number; direct: boolean }) => void;
 export interface WeaponPose { x: number; y: number; angle: number; vx: number; vy: number }
 export interface Projectile {
   id: number; weapon: WeaponId; upgradeLevel: number; x: number; y: number; previousX: number; previousY: number;
@@ -87,18 +93,34 @@ export interface WeaponSnapshot {
 export const WEAPON_MOUNT = { x: -.16, y: .55, pivotY: .30 };
 const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v));
 
-/** First intersection along a swept shot, rather than overlap at its endpoint. */
-function intersection(x: number, y: number, dx: number, dy: number, target: CombatTarget, radius: number): number | null {
-  const ox = x - target.x; const oy = y - target.y; const r = radius + target.radius;
+function circleIntersection(ox: number, oy: number, dx: number, dy: number, radius: number): number {
   const a = dx * dx + dy * dy;
-  const c = ox * ox + oy * oy - r * r;
+  const c = ox * ox + oy * oy - radius * radius;
   if (c <= 0) return 0;
-  if (a < 1e-12) return null;
+  if (a < 1e-12) return Infinity;
   const b = ox * dx + oy * dy;
   const d = b * b - a * c;
-  if (d < 0) return null;
+  if (d < 0) return Infinity;
   const t = (-b - Math.sqrt(d)) / a;
-  return t >= 0 && t <= 1 ? t : null;
+  return t >= 0 && t <= 1 ? t : Infinity;
+}
+
+/** Sweep through the rounded ends and straight sides in the part's local space. */
+function intersection(x: number, y: number, dx: number, dy: number, target: CombatTarget, radius: number): number {
+  const ox = x - target.x, oy = y - target.y, reach = radius + target.radius;
+  if (!target.capsule) return circleIntersection(ox, oy, dx, dy, reach);
+  const { halfHeight, angle } = target.capsule;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const px = ox * cos + oy * sin, py = -ox * sin + oy * cos;
+  const vx = dx * cos + dy * sin, vy = -dx * sin + dy * cos;
+  if (Math.abs(px) <= reach && Math.abs(py) <= halfHeight) return 0;
+  let t = Math.min(circleIntersection(px, py - halfHeight, vx, vy, reach),
+    circleIntersection(px, py + halfHeight, vx, vy, reach));
+  if (Math.abs(vx) > 1e-9) {
+    const side = ((vx > 0 ? -reach : reach) - px) / vx;
+    if (side >= 0 && side <= 1 && Math.abs(py + side * vy) <= halfHeight) t = Math.min(t, side);
+  }
+  return t;
 }
 
 /** Earliest positive time for a projectile to meet a moving target. */
@@ -164,7 +186,7 @@ export class VehicleWeapon {
   get shotsFired(): number { return this.shotSerial; }
 
   step(dt: number, controls: { fire?: boolean; aim?: AimDirection }, pose: WeaponPose,
-    targets: CombatTarget[], onDamage: (target: CombatTarget, damage: number, impact?: { x: number; y: number; vx: number; vy: number }) => void,
+    targets: CombatTarget[], onDamage: DamageHandler,
     floorHeight: (x: number) => number = () => -Infinity,
     onImpact: (impact: WeaponImpact) => void = () => {}): void {
     this.previousYaw = this.yaw;
@@ -296,10 +318,11 @@ export class VehicleWeapon {
     const left = shot.x + Math.min(0, dx) - radius, right = shot.x + Math.max(0, dx) + radius;
     const bottom = shot.y + Math.min(0, dy) - radius, top = shot.y + Math.max(0, dy) + radius;
     for (const target of targets) {
-      if (target.health <= 0 || target.x + target.radius < left || target.x - target.radius > right ||
-          target.y + target.radius < bottom || target.y - target.radius > top) continue;
+      const extent = target.radius + (target.capsule?.halfHeight ?? 0);
+      if (target.health <= 0 || target.x + extent < left || target.x - extent > right ||
+          target.y + extent < bottom || target.y - extent > top) continue;
       const hit = intersection(shot.x, shot.y, dx, dy, target, radius);
-      if (hit !== null && hit <= t) { t = hit; first = target; }
+      if (hit <= t) { t = hit; first = target; }
     }
     const samples = Math.max(1, Math.ceil(Math.hypot(dx, dy) / .4));
     for (let i = 1; i <= samples; i++) {
@@ -319,15 +342,17 @@ export class VehicleWeapon {
   }
 
   private damage(target: CombatTarget, amount: number, spec: WeaponSpec, x: number, y: number,
-    vx: number, vy: number, targets: CombatTarget[], onDamage: (target: CombatTarget, damage: number, impact?: { x: number; y: number; vx: number; vy: number }) => void,
+    vx: number, vy: number, targets: CombatTarget[], onDamage: DamageHandler,
     onImpact: (impact: WeaponImpact) => void): void {
     for (const victim of spec.splash ? targets : [target]) {
-      if (victim.health <= 0 || (victim !== target &&
-          (victim.x - x) ** 2 + (victim.y - y) ** 2 > (spec.splash + victim.radius) ** 2)) continue;
-      const dealt = victim === target ? amount : Math.max(1, Math.round(amount * .6));
+      const direct = victim === target;
+      const extent = victim.radius + (victim.capsule?.halfHeight ?? 0);
+      if (victim.health <= 0 || (!direct &&
+          (victim.x - x) ** 2 + (victim.y - y) ** 2 > (spec.splash + extent) ** 2)) continue;
+      const dealt = direct ? amount : Math.max(1, Math.round(amount * .6));
       const remaining = victim.health - dealt;
       victim.health = remaining <= 1e-9 ? 0 : remaining;
-      onDamage(victim, dealt, { x: victim === target ? x : victim.x, y: victim === target ? y : victim.y, vx, vy });
+      onDamage(victim, dealt, { x: direct ? x : victim.x, y: direct ? y : victim.y, vx, vy, direct });
       this.hitSerial++;
       // Loot crates open or launch away; only actual destruction triggers
       // explosion visuals, sound and the game's explosion slow motion.

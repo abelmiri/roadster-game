@@ -17,6 +17,7 @@ import { RandomBoxRewards, type RandomBoxSpec, type BoxRewardEvent } from './ran
 import { RunMissionTracker, type MissionStats } from './missionStats';
 import { carModel, type CarModelId } from './carModels';
 import { RAGDOLL_PARTS, Ragdoll, type RagdollImpact, type RagdollPartName, type RagdollGroundEvent, type RagdollSnapshot } from './ragdoll';
+import { RAGDOLL_PART_SHAPES } from './ragdollParts';
 import { FIXED_STEP } from './timing';
 
 export { FIXED_STEP } from './timing';
@@ -494,10 +495,6 @@ export class GamePhysics {
     const partPosition = struckPart.translation();
     if (actor.launch({ ...impact, x: partPosition.x, y: partPosition.y,
       angle: struckPart.rotation() }, partName)) {
-      if (this.mannequinsRammed.add(actor.spec.id)) {
-        this.runMissions.stats.ragdollsRammed = this.mannequinsRammed.size;
-        this.updateRagdollMissionMix();
-      }
       const firstImpact = !this.hitRagdolls.has(actor.spec.id);
       if (firstImpact) {
         // Let nearby members of the same group move through actual joint and
@@ -509,10 +506,47 @@ export class GamePhysics {
             this.activatedRagdolls.add(neighbor.spec.id);
           }
         }
-        this.hitRagdolls.add(actor.spec.id);
-        this.activatedRagdolls.add(actor.spec.id);
-        this.ragdollHitSerial++;
-        this.ragdollRamSerial++;
+      }
+      this.recordRagdollRam(actor);
+    }
+  }
+
+  private recordRagdollRam(actor: Ragdoll): void {
+    const { id } = actor.spec;
+    if (!this.mannequinsRammed.has(id)) {
+      this.mannequinsRammed.add(id);
+      this.updateRagdollMissionMix();
+    }
+    this.activatedRagdolls.add(id);
+    if (this.hitRagdolls.has(id)) return;
+    this.hitRagdolls.add(id);
+    this.ragdollHitSerial++;
+    this.ragdollRamSerial++;
+  }
+
+  private crushRagdolls(vx: number, vy: number): void {
+    if (!this.ragdolls.size) return;
+    for (const handle of this.carColliders) {
+      const vehiclePart = this.world.getCollider(handle);
+      const center = vehiclePart.translation();
+      for (const actor of this.ragdolls.values()) {
+        for (const collider of actor.colliders) {
+          const part = actor.partForCollider(collider.handle);
+          if (!part) continue;
+          const position = collider.translation();
+          if (Math.abs(position.x - center.x) > 2.4 || position.y >= center.y || center.y - position.y > 1 ||
+              !this.generator.hasRoad(position.x)) continue;
+          const { halfHeight, radius } = RAGDOLL_PART_SHAPES[part];
+          const bottom = position.y - Math.abs(Math.cos(collider.rotation())) * halfHeight - radius;
+          const clearance = bottom - roadHeight(position.x);
+          if (clearance < -.24 || clearance > .12) continue;
+          // A downward overlap with road support underneath is a pin. A
+          // tire brushing the side of an upright limb is still a regular ram.
+          const contact = vehiclePart.contactCollider(collider, 0);
+          if (!contact || contact.normal1.y > -.45 || contact.distance > -.035) continue;
+          actor.crush(part, { x: contact.point2.x, y: position.y, vx, vy, angle: -Math.PI / 2 });
+          this.recordRagdollRam(actor);
+        }
       }
     }
   }
@@ -681,6 +715,7 @@ export class GamePhysics {
         this.resolveRagdollContact(first, second);
       }
     });
+    this.crushRagdolls(active.speed * Math.cos(this.car.rotation()), active.speed * Math.sin(this.car.rotation()));
     this.collectRagdollGroundImpacts();
     this.car.setTranslation({ x: geometry.x + radius * Math.cos(theta), y: geometry.y + radius * Math.sin(theta) }, true);
     this.car.setRotation(angle, true);
@@ -769,12 +804,14 @@ export class GamePhysics {
       vy: box.airborne && !this.lowGraphics ? Math.cos(this.time * 1.5 + box.phase) * .045 * 1.5 : 0 });
     for (const actor of this.ragdolls.values()) {
       for (const part of RAGDOLL_PARTS) {
+        if (!actor.hasPart(part)) continue;
         const body = actor.bodies[part];
         const position = body.translation();
         const velocity = actor.hit ? body.linvel() : null;
-        const radius = part === 'torso' ? .56 : part === 'head' ? .34 : .3;
+        const { halfHeight, radius } = RAGDOLL_PART_SHAPES[part];
         targets.push({ id: `ragdoll-${actor.spec.id}:${part}`, kind: 'ragdoll',
-          x: position.x, y: position.y, vx: velocity?.x ?? 0, vy: velocity?.y ?? 0, radius, health: 1 });
+          x: position.x, y: position.y, vx: velocity?.x ?? 0, vy: velocity?.y ?? 0, radius, health: 1,
+          capsule: halfHeight ? { halfHeight, angle: body.rotation() } : undefined });
       }
     }
     if (!this.pursuit.disabled && this.pursuit.visibility > .5) {
@@ -793,12 +830,15 @@ export class GamePhysics {
         const [id, partName] = target.id.slice('ragdoll-'.length).split(':');
         const actor = this.ragdolls.get(Number(id));
         if (actor && RAGDOLL_PARTS.includes(partName as RagdollPartName)) {
+          const part = partName as RagdollPartName;
           actor.shoot({ x: hit?.x ?? target.x, y: hit?.y ?? target.y,
             vx: hit?.vx ?? 0, vy: hit?.vy ?? 0, angle: Math.atan2(hit?.vy ?? 0, hit?.vx ?? 1) },
-          partName as RagdollPartName);
+          part, hit?.direct);
+          target.health = actor.hasPart(part) ? 1 : 0;
           this.mannequinsShot.add(actor.spec.id);
           this.updateRagdollMissionMix();
           this.hitRagdolls.add(actor.spec.id);
+          this.activatedRagdolls.add(actor.spec.id);
           this.ragdollHitSerial++;
         }
         return;
@@ -1050,6 +1090,7 @@ export class GamePhysics {
         this.breakHazard(hazard, 'ram', body.vx);
       }
     });
+    this.crushRagdolls(body.vx, body.vy);
     this.collectRagdollGroundImpacts();
     this.car.setLinvel({ x: body.vx, y: body.vy }, true);
     this.car.setAngvel(body.omega, true);
@@ -1172,6 +1213,7 @@ export class GamePhysics {
       this.emitSparks(hazard ? (p.x + hazard.x) * 0.5 : p.x, hazard ? hazard.y : p.y - 0.25,
         velocityBefore.x, velocityBefore.y);
     });
+    this.crushRagdolls(velocityBefore.x, velocityBefore.y);
     this.collectRagdollGroundImpacts();
     const p = this.car.translation();
     const v = this.car.linvel();

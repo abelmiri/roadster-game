@@ -241,6 +241,75 @@ test('debris bounds follow displaced limbs and refresh before each physics step'
   } finally { actor.dispose(); world.free(); }
 });
 
+test('successive direct shots burst each struck ragdoll part independently', () => {
+  const world = new RAPIER.World({ x: 0, y: -20 });
+  const actor = new Ragdoll(world, { id: 0, siteId: 0, memberIndex: 0, groupSize: 1, x: 0, y: 0, outfit: 0 });
+  const impact = { x: 0, y: 1.86, vx: 30, vy: 0, angle: 0 };
+  try {
+    for (let shot = 0; shot < 4; shot++) actor.shoot(impact, 'head');
+    actor.shoot(impact, 'head', false);
+    actor.shoot(impact, 'leftForearm');
+    assert.deepEqual(actor.snapshot(1).burstParts, []);
+
+    actor.shoot(impact, 'head');
+    assert.deepEqual(actor.snapshot(1).burstParts, ['head']);
+    assert.equal(actor.snapshot(1).partImpacts.at(-1).kind, 'shot-burst');
+    assert.equal(actor.partForCollider(actor.bodies.head.collider(0).handle), undefined);
+    assert.equal(actor.bodies.head.isEnabled(), false);
+    assert.equal(actor.bodies.leftForearm.isEnabled(), true);
+
+    actor.shoot(impact, 'head');
+    for (let shot = 0; shot < 4; shot++) actor.shoot(impact, 'leftForearm');
+    const snapshot = actor.snapshot(1);
+    assert.deepEqual(snapshot.partImpacts.filter(event => event.kind === 'shot-burst').map(event => event.part),
+      ['head', 'leftForearm']);
+    assert.deepEqual(snapshot.burstParts, ['head', 'leftForearm']);
+    world.step();
+  } finally { actor.dispose(); world.free(); }
+});
+
+test('sustained fire through the equipped weapon can burst a ragdoll limb before reaching it', () => {
+  const spec = ragdollsBetween(0, 1000)[0];
+  const game = new GamePhysics(spec.x - 40, { id: 'gatling-gun', xp: 500, upgrades: { 'gatling-gun': 5 } });
+  try {
+    let impact;
+    for (let step = 0; step < 300 && !game.crashed && !impact; step++) {
+      game.step({ ...idle, fire: true });
+      const state = game.ragdolls.get(spec.id)?.snapshot(1);
+      impact = state?.partImpacts.find(event => event.kind === 'shot-burst');
+    }
+    assert.ok(impact);
+    assert.ok(game.car.translation().x < impact.x);
+    assert.equal(game.ragdolls.get(spec.id).hasPart(impact.part), false);
+  } finally { game.dispose(); }
+});
+
+test('a rolling tire bursts the part pinned against the road', () => {
+  const game = new GamePhysics(-30);
+  const wheel = game.wheels[1].translation();
+  const floor = roadHeight(wheel.x);
+  const actor = new Ragdoll(game.world,
+    { id: 12345, siteId: 0, memberIndex: 0, groupSize: 1, x: wheel.x, y: floor, outfit: 0 });
+  game.ragdolls.set(actor.spec.id, actor);
+  actor.wake();
+  // Place the prone figure with its head under the front tire.
+  const head = actor.bodies.head.translation();
+  for (const body of Object.values(actor.bodies)) {
+    const position = body.translation();
+    body.setTranslation({ x: wheel.x + position.y - head.y, y: floor + .21 - (position.x - head.x) }, true);
+    body.setRotation(body.rotation() - Math.PI / 2, true);
+  }
+  try {
+    game.step(idle);
+    const state = actor.snapshot(1);
+    assert.deepEqual(state.burstParts, ['head']);
+    assert.equal(state.partImpacts[0].kind, 'crush');
+    assert.equal(game.snapshot(1).health, 100);
+    game.step(idle);
+    assert.equal(actor.snapshot(1).partImpacts.filter(event => event.part === 'head').length, 1);
+  } finally { game.dispose(); }
+});
+
 test('launched ragdoll parts collide with a floor and a solid obstacle', () => {
   const world = new RAPIER.World({ x: 0, y: -20 });
   world.timestep = FIXED_STEP;
